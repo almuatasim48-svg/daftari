@@ -60,12 +60,18 @@ async function gemini(prompt, schema, onStatus) {
 // ---------------- lecture text ----------------
 const textCache = new Map();
 async function lectureText(id) {
-  if (textCache.has(id)) return textCache.get(id);
+  if (textCache.has(id) && ctx.node(id)?.kind !== 'blank') return textCache.get(id);
+  const notes = (await ctx.api.loadLecture(id)).pages || {};
+  const strip = s => String(s || '').replace(/<[^>]+>/g, ' ');
+  if (ctx.node(id)?.kind === 'blank') {
+    let t = '';
+    for (const [pi, pg] of Object.entries(notes)) { const mine = [pg.note, ...(pg.items || []).filter(x => x.t === 'text').map(x => strip(x.html))].filter(Boolean).join(' | '); if (mine) t += `\n[Page ${Number(pi) + 1}] ${mine}`; }
+    if (t.trim().length < 80) throw new Error('الصفحة فيها كلام قليل. اكتب ملاحظاتك بالكيبورد أول، وبعدها سوِّ منها بطاقات.');
+    return { text: t, pages: Object.keys(notes).length };
+  }
   const bytes = await ctx.api.readPdf(id);
   if (!bytes) throw new Error('ملف المحاضرة مو موجود على الجهاز');
   const doc = await ctx.pdfjsLib.getDocument({ data: bytes }).promise;
-  const notes = (await ctx.api.loadLecture(id)).pages || {};
-  const strip = s => String(s || '').replace(/<[^>]+>/g, ' ');
   let out = '';
   for (let i = 1; i <= doc.numPages; i++) {
     const tc = await (await doc.getPage(i)).getTextContent();

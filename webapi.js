@@ -60,35 +60,45 @@ function loadGis() {
   });
 }
 let pendingTok = null;
-async function requestToken(interactive) {
-  await loadGis();
+try { const t = JSON.parse(localStorage.getItem('daftari.tok') || 'null'); if (t && t.exp > Date.now()) { token = t.token; tokenExp = t.exp; } } catch { }
+if (profile) loadGis().catch(() => { });
+function requestToken(interactive) {
   if (pendingTok) return pendingTok;
-  pendingTok = new Promise((res) => {
+  const go = () => new Promise(res => {
     tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: CLIENT_ID, scope: SCOPES, include_granted_scopes: true,
       hint: profile?.email || undefined,
       callback: r => {
-        if (r && r.access_token) { token = r.access_token; tokenExp = Date.now() + (Number(r.expires_in || 3600) - 120) * 1000; res({ ok: true }); }
-        else res({ ok: false, error: r?.error || 'cancelled' });
+        if (r && r.access_token) {
+          token = r.access_token; tokenExp = Date.now() + (Number(r.expires_in || 3600) - 120) * 1000;
+          try { localStorage.setItem('daftari.tok', JSON.stringify({ token, exp: tokenExp })); } catch { }
+          res({ ok: true });
+        } else res({ ok: false, error: r?.error || 'cancelled' });
       },
       error_callback: e => res({ ok: false, error: e?.type || 'cancelled' })
     });
+    // called synchronously inside the click so the browser allows Google's window
     tokenClient.requestAccessToken({ prompt: interactive ? 'consent' : '' });
-  }).finally(() => { setTimeout(() => pendingTok = null, 0); });
+  });
+  pendingTok = (window.google?.accounts?.oauth2 ? go() : loadGis().then(go)).finally(() => { setTimeout(() => pendingTok = null, 0); });
   return pendingTok;
 }
 const haveToken = () => token && Date.now() < tokenExp;
+const tokenSoon = () => !token || tokenExp - Date.now() < 10 * 60000;
 async function accessToken() {
   if (haveToken()) return token;
   throw Object.assign(new Error('need-token'), { code: 'need-token' });
 }
-// tokens last ~1 hour; renew quietly on the next click so the browser allows the Google popup
-document.addEventListener('pointerdown', () => {
-  if (!profile || haveToken() || pendingTok) return;
-  if (Date.now() - (window.__lastTokTry || 0) < 15000) return;
-  window.__lastTokTry = Date.now();
+// Google tokens last one hour. Renew them on the user's next click or key press, without asking.
+let lastTry = 0;
+function renewOnGesture() {
+  if (!profile || pendingTok || !tokenSoon()) return;
+  if (Date.now() - lastTry < 20000) return;
+  lastTry = Date.now();
   requestToken(false).then(r => { if (r.ok) { if (!active) startSync(); else runNow(); } });
-}, true);
+}
+document.addEventListener('pointerdown', renewOnGesture, true);
+document.addEventListener('keydown', renewOnGesture, true);
 
 async function login() {
   try {
@@ -104,7 +114,7 @@ async function login() {
 async function logout() {
   stopSync();
   try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch { }
-  token = null; profile = null; localStorage.removeItem('daftari.profile');
+  token = null; profile = null; localStorage.removeItem('daftari.profile'); localStorage.removeItem('daftari.tok');
 }
 
 // ---------------- Drive sync ----------------
@@ -125,7 +135,7 @@ function stopSync() { active = false; clearTimeout(timer); clearInterval(interva
 async function gapi(url, init = {}) {
   const t = await accessToken();
   const r = await fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + t } });
-  if (r.status === 401) { token = null; throw Object.assign(new Error('need-token'), { code: 'need-token' }); }
+  if (r.status === 401) { token = null; localStorage.removeItem('daftari.tok'); throw Object.assign(new Error('need-token'), { code: 'need-token' }); }
   return r;
 }
 async function json(r) { if (!r.ok) { const t = await r.text(); throw Object.assign(new Error('drive ' + r.status + ' ' + t.slice(0, 300)), { status: r.status }); } return r.json(); }

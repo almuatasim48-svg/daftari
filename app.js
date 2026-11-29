@@ -9,7 +9,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.3.2';
+export const APP_VERSION = '0.4.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -290,8 +290,35 @@ async function newLecture(subjectId) {
     });
     if (!subjectId) return;
   }
+  const kind = await modal((box, close) => {
+    box.append(h('h3', {}, 'محاضرة جديدة'),
+      h('button', { class: 'tile', type: 'button', onclick: () => close('pdf') }, h('span', { style: { color: '#9CC8FF', display: 'flex' }, html: icon('file', 22) }), h('span', { class: 'n' }, 'إرفاق ملف PDF'), h('span', { style: { color: 'var(--muted)', fontSize: '12px' } }, 'سلايدات المحاضرة')),
+      h('button', { class: 'tile', type: 'button', onclick: () => close('blank') }, h('span', { style: { color: 'var(--accent)', display: 'flex' }, html: icon('pen', 22) }), h('span', { class: 'n' }, 'صفحة ملاحظات فاضية'), h('span', { style: { color: 'var(--muted)', fontSize: '12px' } }, 'تكتب وترسم بحرية')));
+  });
+  if (kind === 'blank') return newBlank(subjectId);
+  if (kind !== 'pdf') return;
   const paths = await api.pickPdfs();
   if (paths.length) await importPaths(paths, subjectId);
+}
+async function newBlank(subjectId) {
+  let paper = 'lined';
+  const r = await modal((box, close) => {
+    const name = h('input', { class: 'field', placeholder: 'مثلاً: ملخص Pharynx', dir: 'auto' });
+    const pick = h('div', { class: 'paper-pick' });
+    const draw = () => { pick.innerHTML = ''; for (const [k, l] of [['plain', 'فاضية'], ['lined', 'مسطّرة'], ['grid', 'مربعات'], ['dots', 'نقاط']]) pick.append(h('button', { type: 'button', class: 'p-' + k + (paper === k ? ' on' : ''), onclick: () => { paper = k; draw(); } }, l)); };
+    draw();
+    const ok = h('button', { class: 'btn primary', type: 'button' }, 'إنشاء');
+    ok.onclick = () => close({ name: name.value.trim() || 'ملاحظات ' + new Date().toLocaleDateString('ar-SA') });
+    name.onkeydown = e => { if (e.key === 'Enter') ok.click(); };
+    box.append(h('h3', {}, 'صفحة ملاحظات'), h('label', {}, 'الاسم', name), h('label', {}, 'نوع الورق', pick), h('div', { class: 'acts' }, ok, h('button', { class: 'btn ghost', type: 'button', onclick: () => close(null) }, 'إلغاء')));
+  });
+  if (!r) return;
+  const id = uid();
+  lib.nodes[id] = { id, type: 'lecture', kind: 'blank', parentId: subjectId, name: r.name, created: Date.now(), pages: 1, tags: [] };
+  await api.saveLecture(id, { pages: {}, pageCount: 1, paper });
+  lib.ui.expanded[subjectId] = true;
+  saveLib(true);
+  go({ view: 'lecture', id });
 }
 async function newTag() {
   let color = TAG_COLORS[Object.keys(lib.tags).length % TAG_COLORS.length];
@@ -484,13 +511,13 @@ function lectureGrid(list, activeTag) {
   return h('div', { class: 'grid' }, ...list.map(n => {
     const tags = (n.tags || []).map(id => lib.tags[id]).filter(Boolean);
     const first = tags[0];
-    const img = h('img', { alt: '' });
-    thumbInto(img, n.id);
+    const img = n.kind === 'blank' ? h('div', { class: 'paper-thumb', html: icon('pen', 28) }) : h('img', { alt: '' });
+    if (n.kind !== 'blank') thumbInto(img, n.id);
     const dim = activeTag && !tags.some(t => t.id === activeTag);
     const c = h('button', { class: 'card' + (dim ? ' dim' : ''), type: 'button', style: !dim && activeTag ? { borderColor: lib.tags[activeTag].color } : {} },
       h('div', { class: 'band', style: { background: first ? first.color : 'var(--border)' } }),
       h('div', { class: 'thumb' }, img, first ? h('span', { class: 'tagpill', style: tagStyle(first) }, first.name) : null),
-      h('div', { class: 'meta' }, h('span', { class: 'n ltr', dir: 'auto', style: { textAlign: 'right' } }, n.name), h('span', { class: 's' }, (n.pages || '?') + ' سلايد' + (tags.length > 1 ? ' · ' + tags.slice(1).map(t => t.name).join('، ') : ''))));
+      h('div', { class: 'meta' }, h('span', { class: 'n ltr', dir: 'auto', style: { textAlign: 'right' } }, n.name), h('span', { class: 's' }, (n.pages || '?') + (n.kind === 'blank' ? ' صفحة ملاحظات' : ' سلايد') + (tags.length > 1 ? ' · ' + tags.slice(1).map(t => t.name).join('، ') : ''))));
     c.onclick = () => go({ view: 'lecture', id: n.id });
     c.oncontextmenu = e => { e.preventDefault(); lectureMenu(n, e.clientX, e.clientY); };
     return c;

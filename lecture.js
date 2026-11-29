@@ -31,7 +31,8 @@ export async function openLecture(container, ctx) {
   let undo = [], redo = [];
   let saveT = null, saving = false;
   let pop = null;
-  const sideNotes = st.notesMode !== 'onslide';
+  const blank = node.kind === 'blank';
+  const sideNotes = st.notesMode !== 'onslide' && !blank;
   const renders = new Map();
 
   container.innerHTML = '';
@@ -59,7 +60,8 @@ export async function openLecture(container, ctx) {
   const studyBtns = h('div', { class: 'study-btns' },
     h('button', { class: 'btn', type: 'button', html: icon('cards', 16) + 'البطاقات', onclick: () => ctx.openCards() }),
     h('button', { class: 'btn', type: 'button', html: icon('quiz', 16) + 'اختبار', onclick: () => ctx.openQuiz() }));
-  toolsWrap.append(studyBtns, toolbar, strip);
+  toolsWrap.append(toolbar, strip);
+  root.querySelector('.lec-head .saved').before(studyBtns);
   root.append(toolsWrap);
   const zoomLbl = h('span', { class: 'zoom' });
 
@@ -202,31 +204,37 @@ export async function openLecture(container, ctx) {
   const pagesEl = h('div', { class: 'pages' });
   root.append(pagesEl);
   pagesEl.append(h('div', { class: 'loading' }, 'جاري فتح المحاضرة…'));
-  try {
-    const bytes = await api.readPdf(node.id);
-    if (!bytes) throw new Error('missing');
-    doc = await pdfjsLib.getDocument({ data: bytes }).promise;
-  } catch (e) {
-    pagesEl.innerHTML = '';
-    pagesEl.append(h('div', { class: 'loading' }, 'ملف المحاضرة مو موجود على هذا الجهاز للحين. لو أضفته من جهاز ثاني، انتظر المزامنة شوي.'));
-    drawToolbar(); drawStrip();
-    return { close: async () => { closed = true; document.removeEventListener('pointerdown', onDocDown, true); }, reloadFromDisk: async () => ctx.back() };
+  if (blank) {
+    const n = Math.max(1, data.pageCount || node.pages || 1);
+    for (let i = 0; i < n; i++) sizes.push({ W: 595, H: 842 });
+  } else {
+    try {
+      const bytes = await api.readPdf(node.id);
+      if (!bytes) throw new Error('missing');
+      doc = await pdfjsLib.getDocument({ data: bytes }).promise;
+    } catch (e) {
+      pagesEl.innerHTML = '';
+      pagesEl.append(h('div', { class: 'loading' }, 'ملف المحاضرة مو موجود على هذا الجهاز للحين. لو أضفته من جهاز ثاني، انتظر المزامنة شوي.'));
+      drawToolbar(); drawStrip();
+      return { close: async () => { closed = true; document.removeEventListener('pointerdown', onDocDown, true); }, reloadFromDisk: async () => ctx.back() };
+    }
+    for (let i = 1; i <= doc.numPages; i++) { const pg = await doc.getPage(i); const v = pg.getViewport({ scale: 1 }); sizes.push({ W: v.width, H: v.height }); }
+    if (node.pages !== doc.numPages) { node.pages = doc.numPages; ctx.saveSettings(); }
   }
-  for (let i = 1; i <= doc.numPages; i++) { const pg = await doc.getPage(i); const v = pg.getViewport({ scale: 1 }); sizes.push({ W: v.width, H: v.height }); }
-  if (node.pages !== doc.numPages) { node.pages = doc.numPages; ctx.saveSettings(); }
   pagesEl.innerHTML = '';
 
-  const geo = i => { const { W, H } = sizes[i]; const G = Math.round(W * 0.42), M = 24; return { W, H, G, M, BW: G + W + M, BH: H + 2 * M }; };
+  const geo = i => { const { W, H } = sizes[i]; const G = Math.round(W * (blank ? 0.12 : 0.42)), M = 24; return { W, H, G, M, BW: G + W + M, BH: H + 2 * M }; };
   const pageData = i => (data.pages[i] ||= { note: '', items: [] });
 
   const io = new IntersectionObserver(ents => { for (const en of ents) if (en.isIntersecting) renderPdf(Number(en.target.dataset.i)); }, { root: pagesEl, rootMargin: '900px 0px' });
 
-  for (let i = 0; i < sizes.length; i++) {
+  function buildPage(i) {
     const g = geo(i);
     const board = h('div', { class: 'board', 'data-i': i, 'data-tool': tool });
     const slide = h('div', { class: 'slide' });
     const canvas = h('canvas');
-    slide.append(canvas, h('span', { class: 'pno' }, `${i + 1} / ${sizes.length}`));
+    if (blank) { slide.classList.add('paper', 'paper-' + (data.paper || 'lined')); slide.append(h('span', { class: 'pno' }, `${i + 1}`)); }
+    else slide.append(canvas, h('span', { class: 'pno' }, `${i + 1} / ${sizes.length}`));
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('class', 'ink'); svg.setAttribute('viewBox', `0 0 ${g.BW} ${g.BH}`); svg.setAttribute('preserveAspectRatio', 'none');
     const texts = h('div', { class: 'texts' });
@@ -243,10 +251,22 @@ export async function openLecture(container, ctx) {
       requestAnimationFrame(grow);
       note._grow = grow; note._ta = ta;
     }
-    pagesEl.append(row);
+    if (addRow && addRow.isConnected) pagesEl.insertBefore(row, addRow); else pagesEl.append(row);
     boards.push({ el: board, slide, canvas, svg, texts, note, row, rendered: 0 });
     io.observe(board);
     bindBoard(i);
+  }
+
+  let addRow = null;
+  for (let i = 0; i < sizes.length; i++) buildPage(i);
+  if (blank) {
+    addRow = h('button', { class: 'btn ghost add-page', type: 'button', html: icon('plus', 16) + 'صفحة جديدة', onclick: () => {
+      sizes.push({ W: 595, H: 842 }); data.pageCount = sizes.length; node.pages = sizes.length; ctx.saveSettings();
+      const i = sizes.length - 1; buildPage(i); relayout(); renderPage(i); scheduleSave();
+      boards[i].row.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } });
+    pagesEl.append(addRow);
+    if (!data.pageCount) { data.pageCount = sizes.length; }
   }
 
   function computeFit() {
@@ -262,6 +282,7 @@ export async function openLecture(container, ctx) {
       const g = geo(i);
       b.el.style.width = g.BW * s + 'px'; b.el.style.height = g.BH * s + 'px';
       Object.assign(b.slide.style, { left: g.G * s + 'px', top: g.M * s + 'px', width: g.W * s + 'px', height: g.H * s + 'px' });
+      if (blank) b.slide.style.setProperty('--ls', (28 * s).toFixed(2) + 'px');
       if (b.note) b.note.style.maxHeight = 'none';
       layoutTexts(i);
       if (b.rendered && Math.abs(b.rendered - s) > 0.01) b.stale = true;
@@ -272,6 +293,7 @@ export async function openLecture(container, ctx) {
     zoomLbl.textContent = Math.round(zoom * 100) + '%';
   }
   async function renderPdf(i) {
+    if (blank) return;
     const b = boards[i]; const s = S();
     if (b.rendered && !b.stale) return;
     if (renders.has(i)) { try { renders.get(i).cancel(); } catch { } }
@@ -651,6 +673,9 @@ export async function openLecture(container, ctx) {
     if (map[k]) { e.preventDefault(); setTool(map[k]); }
   };
   document.addEventListener('keydown', onKey);
+  const onHide = () => { if (editing) syncEditing(); if (saveT) { clearTimeout(saveT); saveT = null; api.saveLecture(node.id, data); } };
+  window.addEventListener('pagehide', onHide);
+  document.addEventListener('visibilitychange', onHide);
 
   // ---------- go ----------
   drawToolbar(); drawStrip();
@@ -665,6 +690,7 @@ export async function openLecture(container, ctx) {
       if (saveT) await flush();
       closed = true;
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide);
       document.removeEventListener('pointerdown', onDocDown, true);
       io.disconnect(); ro.disconnect();
       for (const t of renders.values()) { try { t.cancel(); } catch { } }
