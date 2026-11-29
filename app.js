@@ -1,7 +1,8 @@
 import * as pdfjsLib from './vendor/pdf.min.mjs';
 import { h, icon, esc, menu, modal, prompt, confirmBox, toast, swatches, SUBJECT_COLORS, TAG_COLORS, contrastText } from './ui.js';
 import { openLecture } from './lecture.js';
-import { initStudy, openCards, openQuiz, testKey } from './study.js';
+import { initStudy, openCards, openQuiz, testKey, loadCards, explainRegion, cardFromRegion, translateRegion, addCard, syncOcclusion, openSummary, openPapers } from './study.js';
+import { initDashboard, renderDashboard, trackActive, trackReview, trackQuiz } from './dashboard.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 export { pdfjsLib };
@@ -9,7 +10,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -28,7 +29,8 @@ let nav = { view: 'home' };
 let lectureCtl = null;
 let syncState = { state: 'signedout' };
 let account = null;
-initStudy({ api: window.api, get lib() { return lib; }, pdfjsLib, node: id => lib.nodes[id], openLecture: (id, page) => go({ view: 'lecture', id, page }) });
+initStudy({ api: window.api, get lib() { return lib; }, pdfjsLib, node: id => lib.nodes[id], openLecture: (id, page) => go({ view: 'lecture', id, page }), onReview: lid => trackReview(lid), onQuiz: (ids, pct) => trackQuiz(ids, pct) });
+initDashboard({ get lib() { return lib; }, saveLib: () => saveLib(), go: n => go(n), node: id => lib.nodes[id], rerender: () => { if (nav.view === 'home') renderView(); } });
 
 // ---------------- library ----------------
 function blankLib() { return { v: 1, nodes: {}, tags: {}, settings: structuredClone(DEFAULT_SETTINGS), ui: { expanded: {} } }; }
@@ -196,6 +198,7 @@ function lectureMenu(n, x, y) {
     'sep',
     { label: 'البطاقات (مراجعة متباعدة)', iconHtml: `<span style="color:var(--accent);display:flex">${icon('cards', 16)}</span>`, onClick: () => openCards([n.id], n.name) },
     { label: 'اختبار', iconHtml: `<span style="color:var(--accent);display:flex">${icon('quiz', 16)}</span>`, onClick: () => openQuiz([n.id], n.name) },
+    n.kind === 'blank' ? null : { label: 'ملخص المحاضرة', iconHtml: `<span style="color:var(--accent);display:flex"><svg class="i" viewBox="0 0 24 24" width="16" height="16"><path d="M4 6h16M4 12h10M4 18h7"/></svg></span>`, onClick: () => openSummary(n.id) },
     'sep',
     { el: tagEl },
     { label: 'إعادة تسمية', onClick: () => rename(n) },
@@ -472,6 +475,8 @@ function viewHome(v) {
         h('button', { class: 'btn primary', type: 'button', onclick: () => newFolder(null), html: icon('folder', 16) + 'مجلد جديد' }),
         h('button', { class: 'btn', type: 'button', onclick: () => newSubject(null), html: icon('plus', 16) + 'مادة جديدة' }))));
   } else {
+    const dashBox = h('div'); p.append(dashBox); renderDashboard(dashBox);
+    p.append(h('div', { style: { fontWeight: 700, fontSize: '16px', marginTop: '6px' } }, 'مكتبتك'));
     p.append(h('div', { class: 'tiles' }, ...roots.map(tile)));
     const recent = Object.values(lib.nodes).filter(n => n.type === 'lecture' && n.opened).sort((a, b) => b.opened - a.opened).slice(0, 8);
     if (recent.length) { p.append(h('div', { style: { fontWeight: 700, fontSize: '16px', marginTop: '10px' } }, 'آخر المحاضرات اللي فتحتها')); p.append(lectureGrid(recent, null)); }
@@ -556,7 +561,7 @@ function viewSubject(v, s) {
   const active = nav.tag && lib.tags[nav.tag] ? nav.tag : null;
   p.append(h('div', { class: 'head' },
     h('div', {}, crumbs(s), h('h1', { class: 'title' }, h('span', { class: 'dot', style: { background: s.color, width: '14px', height: '14px', borderRadius: '4px' } }), h('span', { class: 'ltr', dir: 'auto' }, s.name))),
-    h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, viewToggle(), h('button', { class: 'btn primary', type: 'button', html: icon('plus', 16) + 'محاضرة', onclick: () => newLecture(s.id) }))));
+    h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, viewToggle(), h('button', { class: 'btn', type: 'button', html: icon('quiz', 16) + 'أسئلة السنوات', onclick: () => openPapers(s.id) }), h('button', { class: 'btn primary', type: 'button', html: icon('plus', 16) + 'محاضرة', onclick: () => newLecture(s.id) }))));
   if (!list.length) {
     p.append(h('div', { class: 'empty' }, h('div', { style: { color: '#9CC8FF' }, html: icon('file', 40) }), h('div', { style: { fontSize: '16px', fontWeight: 700, color: 'var(--text)' } }, 'اسحب ملفات المحاضرات هنا'), h('div', {}, 'أو اضغط "محاضرة" واختر الملفات. تقدر تضيف كذا ملف مرة وحدة.')));
   } else {
@@ -588,7 +593,11 @@ async function viewLecture(v) {
     setFocus: on => $('#app').classList.toggle('focus', on),
     openCards: () => openCards([n.id], n.name),
     openQuiz: () => openQuiz([n.id], n.name),
-    contextMenu: (x, y) => lectureMenu(n, x, y)
+    contextMenu: (x, y) => lectureMenu(n, x, y),
+    menu, toast,
+    study: { explainRegion, cardFromRegion, translateRegion, addCard, syncOcclusion, loadCards },
+    openSummary: () => openSummary(n.id),
+    onActive: () => trackActive(n.id)
   });
 }
 
@@ -711,7 +720,7 @@ api.onSyncStatus(s => { syncState = s; renderSidebarFoot(); if (nav.view === 'se
 api.onPulled(async list => {
   if (list.includes('library.json')) {
     const fresh = normalize(await api.loadLibrary());
-    lib.nodes = fresh.nodes; lib.tags = fresh.tags; lib.settings = fresh.settings; lib.deleted = fresh.deleted; lib.ui = fresh.ui;
+    lib.nodes = fresh.nodes; lib.tags = fresh.tags; lib.settings = fresh.settings; lib.deleted = fresh.deleted; lib.ui = fresh.ui; lib.stats = fresh.stats; lib.exams = fresh.exams; lib.planDone = fresh.planDone;
     applyTheme();
   }
   if (lectureCtl && list.includes('lectures/' + nav.id + '.json')) await lectureCtl.reloadFromDisk();

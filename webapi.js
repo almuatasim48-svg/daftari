@@ -181,7 +181,7 @@ async function mergeLibrary(f) {
 async function upload(rel) {
   const f = await getFile(rel); if (!f) return null;
   const body = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
-  const mime = rel.endsWith('.pdf') ? 'application/pdf' : 'application/json';
+  const mime = rel.endsWith('.pdf') ? 'application/pdf' : rel.endsWith('.webm') ? 'audio/webm' : 'application/json';
   const st = state.files[rel];
   if (st && st.id) {
     const r = await gapi(`${UPLOAD}/files/${st.id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': mime }, body });
@@ -281,6 +281,8 @@ window.api = {
   saveLibrary: async lib => { await putFile('library.json', JSON.stringify(lib)); markDirty('library.json'); return true; },
   loadLecture: async id => { const f = await getFile('lectures/' + id + '.json'); try { return f ? JSON.parse(asText(f.data)) : { pages: {} }; } catch { return { pages: {} }; } },
   saveLecture: async (id, data) => { await putFile('lectures/' + id + '.json', JSON.stringify(data)); markDirty('lectures/' + id + '.json'); return true; },
+  saveBlob: async (rel, bytes) => { await putFile(rel, bytes); markDirty(rel); return true; },
+  loadBlob: async rel => { const f = await getFile(rel); return f ? new Uint8Array(f.data) : null; },
   loadFile: async rel => { const f = await getFile(rel); try { return f ? JSON.parse(asText(f.data)) : null; } catch { return null; } },
   saveFile: async (rel, obj) => { await putFile(rel, JSON.stringify(obj)); markDirty(rel); return true; },
   deleteLecture: async id => { for (const rel of ['lectures/' + id + '.json', 'pdfs/' + id + '.pdf', 'cards/' + id + '.json']) { const ex = await getFile(rel); await delFile(rel); if (ex) markDeleted(rel); } await delFile('thumbs/' + id + '.png'); return true; },

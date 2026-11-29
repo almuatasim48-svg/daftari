@@ -32,11 +32,12 @@ async function callModel(model, body) {
   const j = await r.json().catch(() => ({}));
   return { status: r.status, j };
 }
-async function gemini(prompt, schema, onStatus) {
+export async function gemini(prompt, schema, onStatus, images = [], temperature = 0.9) {
   if (!key()) throw Object.assign(new Error('nokey'), { code: 'nokey' });
   const list = await models();
   const order = goodModel ? [goodModel, ...list.filter(m => m !== goodModel)] : list;
-  const body = { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.9 } };
+  const parts = [...images.map(u => ({ inline_data: { mime_type: u.slice(5, u.indexOf(';')), data: u.slice(u.indexOf(',') + 1) } })), { text: prompt }];
+  const body = { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature } };
   let last = '';
   for (const model of order) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -59,7 +60,7 @@ async function gemini(prompt, schema, onStatus) {
 
 // ---------------- lecture text ----------------
 const textCache = new Map();
-async function lectureText(id) {
+export async function lectureText(id) {
   if (textCache.has(id) && ctx.node(id)?.kind !== 'blank') return textCache.get(id);
   const notes = (await ctx.api.loadLecture(id)).pages || {};
   const strip = s => String(s || '').replace(/<[^>]+>/g, ' ');
@@ -87,8 +88,8 @@ async function lectureText(id) {
 }
 
 // ---------------- cards storage ----------------
-async function loadCards(id) { const d = await ctx.api.loadFile('cards/' + id + '.json'); return d?.cards || []; }
-async function saveCards(id, cards) { await ctx.api.saveFile('cards/' + id + '.json', { cards }); }
+export async function loadCards(id) { const d = await ctx.api.loadFile('cards/' + id + '.json'); return d?.cards || []; }
+export async function saveCards(id, cards) { await ctx.api.saveFile('cards/' + id + '.json', { cards }); }
 export async function cardCount(id) { const c = await loadCards(id); return { total: c.length, due: c.filter(x => (x.due || 0) <= Date.now()).length }; }
 
 const CARD_SCHEMA = { type: 'OBJECT', properties: { cards: { type: 'ARRAY', items: { type: 'OBJECT', properties: { q: { type: 'STRING' }, a: { type: 'STRING' }, page: { type: 'INTEGER' } }, required: ['q', 'a', 'page'] } } }, required: ['cards'] };
@@ -107,7 +108,7 @@ ${text}`;
 }
 
 // spaced repetition (SM-2 style)
-function schedule(c, g) {
+export function schedule(c, g) {
   c.ease ||= 2.5; c.interval ||= 0; c.reps ||= 0;
   if (g === 0) { c.lapses = (c.lapses || 0) + 1; c.reps = 0; c.interval = 0; c.ease = Math.max(1.3, c.ease - 0.2); c.due = Date.now() + 10 * 60000; return; }
   if (g === 1) { c.interval = Math.max(1, Math.round((c.interval || 1) * 1.2)); c.ease = Math.max(1.3, c.ease - 0.15); }
@@ -192,7 +193,7 @@ export async function openCards(ids, title) {
     all.sort((a, b) => (a.c.page || 0) - (b.c.page || 0)).forEach(({ lid, c }) => {
       const st = c.reps ? (c.due <= Date.now() ? 'مستحقة' : 'بعد ' + Math.max(1, Math.ceil((c.due - Date.now()) / DAY)) + ' يوم') : 'جديدة';
       list.append(h('div', { class: 'st-card' },
-        h('div', { class: 'q ltr', dir: 'auto' }, c.q), h('div', { class: 'a ltr', dir: 'auto' }, c.a),
+        h('div', { class: 'q ltr', dir: 'auto' }, c.type === 'occ' ? 'غطِّ وتذكّر — الجزء رقم ' + c.label : c.q), h('div', { class: 'a ltr', dir: 'auto' }, c.a || '—'),
         h('div', { class: 'm' }, h('span', {}, st), h('button', { class: 'linkbtn', type: 'button', onclick: () => { ov.done(); ctx.openLecture(lid, c.page - 1); } }, (multi ? ctx.node(lid)?.name + ' · ' : '') + 'سلايد ' + c.page),
           h('button', { class: 'linkbtn', type: 'button', style: { color: 'var(--danger)' }, onclick: async () => { all = all.filter(x => x.c !== c); await persist(lid); home(); } }, 'حذف'))));
     });
@@ -219,8 +220,7 @@ export async function openCards(ids, title) {
       const { lid, c } = queue[i];
       body.append(h('div', { class: 'st-prog' }, h('div', { style: { width: (i / queue.length * 100) + '%' } })),
         h('div', { class: 'st-flip' + (shown ? ' shown' : '') },
-          h('div', { class: 'q ltr', dir: 'auto' }, c.q),
-          shown ? h('div', { class: 'a ltr', dir: 'auto' }, c.a) : null,
+          ...(c.type === 'occ' ? [occView(lid, c, shown), shown && c.a ? h('div', { class: 'a ltr', dir: 'auto' }, c.a) : null] : [h('div', { class: 'q ltr', dir: 'auto' }, c.q), shown ? h('div', { class: 'a ltr', dir: 'auto' }, c.a) : null]),
           h('button', { class: 'linkbtn', type: 'button', onclick: () => { ov.done(); ctx.openLecture(lid, c.page - 1); } }, (multi ? ctx.node(lid)?.name + ' · ' : '') + 'سلايد ' + c.page)));
       if (!shown) body.append(h('div', { class: 'st-acts', style: { justifyContent: 'center' } }, h('button', { class: 'btn primary', type: 'button', style: { minWidth: '220px' }, onclick: () => { shown = true; draw(); } }, 'اظهر الجواب (مسافة)')));
       else {
@@ -232,7 +232,7 @@ export async function openCards(ids, title) {
     };
     const grade = async k => {
       const { lid, c } = queue[i];
-      schedule(c, k); done++;
+      schedule(c, k); done++; ctx.onReview && ctx.onReview(lid);
       if (k === 0) queue.push(queue[i]);
       await persist(lid);
       i++; shown = false; draw();
@@ -283,6 +283,7 @@ ${texts.join('\n\n')}`;
       if (i >= qs.length) {
         ov.bg._key = null; ov.setSub('النتيجة');
         const pct = Math.round(score / qs.length * 100);
+        ctx.onQuiz && ctx.onQuiz(ids, pct);
         body.append(h('div', { class: 'st-empty' }, h('div', { style: { fontSize: '40px', fontWeight: 700, color: pct >= 70 ? '#3FBF7F' : pct >= 50 ? '#F08A4B' : '#E5484D' } }, `${score} / ${qs.length}`),
           h('div', { style: { color: 'var(--muted)' } }, pct >= 80 ? 'ممتاز، كمّل كذا' : pct >= 60 ? 'زين، راجع اللي غلطت فيها' : 'تحتاج تراجع المحاضرة مرة ثانية'),
           h('div', { class: 'st-acts', style: { justifyContent: 'center' } }, h('button', { class: 'btn primary', type: 'button', onclick: start }, 'اختبار جديد'))));
@@ -313,4 +314,194 @@ export async function testKey(k) {
   if (j.error) throw new Error(j.error.message);
   modelsP = null; goodModel = null;
   return true;
+}
+
+// ---------------- page images & image occlusion ----------------
+const pageImgCache = new Map();
+export async function pageImage(lid, pageNo, width = 900) {
+  const k = lid + ':' + pageNo + ':' + width;
+  if (pageImgCache.has(k)) return pageImgCache.get(k);
+  const bytes = await ctx.api.readPdf(lid);
+  if (!bytes) return null;
+  const doc = await ctx.pdfjsLib.getDocument({ data: bytes }).promise;
+  const pg = await doc.getPage(pageNo);
+  const v1 = pg.getViewport({ scale: 1 });
+  const vp = pg.getViewport({ scale: width / v1.width });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+  await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  const url = c.toDataURL('image/jpeg', 0.85);
+  await doc.destroy();
+  pageImgCache.set(k, url);
+  return url;
+}
+function occView(lid, c, shown) {
+  const wrap = h('div', { class: 'st-occ', dir: 'ltr', style: { aspectRatio: `${c.pw} / ${c.ph}`, width: `min(100%, calc(52vh * ${c.pw / c.ph}))` } });
+  pageImage(lid, c.page).then(u => { if (u) wrap.prepend(h('img', { src: u, alt: '' })); });
+  const hideAll = ctx.lib.settings.occHideAll !== false;
+  for (const b of c.boxes || [c.box]) {
+    const me = b.id === c.box.id;
+    if (!me && !hideAll) continue;
+    const pos = { left: (b.x / c.pw * 100) + '%', top: (b.y / c.ph * 100) + '%', width: (b.w / c.pw * 100) + '%', height: (b.h / c.ph * 100) + '%' };
+    wrap.append(h('div', { class: 'occ-mask' + (me ? (shown ? ' reveal' : ' target') : ''), style: pos }, me && !shown ? '?' : ''));
+  }
+  return wrap;
+}
+// builds/refreshes occlusion cards for one page from the boxes drawn in the lecture
+export async function syncOcclusion(lid, pageIdx, boxes, pw, ph, texts) {
+  const all = await loadCards(lid);
+  const keep = all.filter(c => !(c.type === 'occ' && c.page === pageIdx + 1));
+  const old = all.filter(c => c.type === 'occ' && c.page === pageIdx + 1);
+  const snap = boxes.map(b => ({ id: b.id, x: b.x, y: b.y, w: b.w, h: b.h }));
+  boxes.forEach((b, k) => {
+    const prev = old.find(c => c.box.id === b.id);
+    keep.push({ ...(prev || { id: uid(), created: Date.now(), due: 0, interval: 0, ease: 2.5, reps: 0, lapses: 0 }), type: 'occ', page: pageIdx + 1, box: snap[k], boxes: snap, label: String(k + 1), a: texts[k] || '', q: '', pw, ph });
+  });
+  await saveCards(lid, keep);
+  return boxes.length;
+}
+
+// ---------------- explain / card from a selected region ----------------
+const EXPLAIN_SCHEMA = { type: 'OBJECT', properties: { explanation: { type: 'STRING' }, clinical: { type: 'STRING' } }, required: ['explanation'] };
+export async function explainRegion({ lid, page, text, image, simpler }) {
+  const name = ctx.node(lid)?.name || '';
+  const prompt = `أنت مدرّس طب يشرح لطالب طب سعودي. الطالب حدد جزء من سلايد ${page} في محاضرة "${name}".
+اشرح هذا الجزء بالعربي البسيط بلهجة واضحة${simpler ? '، وبأبسط طريقة ممكنة كأنك تشرح لطالب سنة أولى' : ''}، وخل المصطلحات الطبية بالإنجليزي مثل ما هي. الشرح من ٣ إلى ٦ جمل.
+وفي "clinical" اكتب مثال أو علاقة سريرية قصيرة لو فيه، وإلا خله فاضي.
+النص المحدد: ${text || '(شوف الصورة)'}`;
+  return gemini(prompt, EXPLAIN_SCHEMA, null, image ? [image] : [], 0.4);
+}
+const ONE_CARD = { type: 'OBJECT', properties: { q: { type: 'STRING' }, a: { type: 'STRING' } }, required: ['q', 'a'] };
+export async function cardFromRegion({ lid, page, text, image }) {
+  const prompt = `Make ONE high-yield flashcard for a medical student from this selected part of slide ${page}. Keep medical terms in English. Short question, concise answer (max ~25 words).
+Selected text: ${text || '(see image)'}`;
+  return gemini(prompt, ONE_CARD, null, image ? [image] : [], 0.3);
+}
+const TRANSLATE = { type: 'OBJECT', properties: { ar: { type: 'STRING' } }, required: ['ar'] };
+export async function translateRegion({ text, image }) {
+  return gemini(`ترجم هذا النص الطبي للعربي بطريقة مفهومة لطالب طب، وخل المصطلحات الإنجليزية بين قوسين جنب ترجمتها.\n${text || '(شوف الصورة)'}`, TRANSLATE, null, image ? [image] : [], 0.2);
+}
+export async function addCard(lid, page, q, a) {
+  const all = await loadCards(lid);
+  all.push({ id: uid(), q, a, page, created: Date.now(), due: 0, interval: 0, ease: 2.5, reps: 0, lapses: 0 });
+  await saveCards(lid, all);
+}
+
+// ---------------- summary ----------------
+const SUM_SCHEMA = { type: 'OBJECT', properties: { sections: { type: 'ARRAY', items: { type: 'OBJECT', properties: { title: { type: 'STRING' }, points: { type: 'ARRAY', items: { type: 'OBJECT', properties: { text: { type: 'STRING' }, page: { type: 'INTEGER' } }, required: ['text', 'page'] } } }, required: ['title', 'points'] } }, exam: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['sections'] };
+export async function openSummary(lid) {
+  const ov = overlay('ملخص — ' + (ctx.node(lid)?.name || ''), '');
+  const show = d => {
+    const b = ov.body; b.innerHTML = ''; ov.bg._key = null;
+    ov.setSub(d.at ? 'آخر تحديث ' + new Date(d.at).toLocaleDateString('ar-SA') : '');
+    b.append(h('div', { class: 'st-acts' },
+      h('button', { class: 'btn', type: 'button', onclick: () => make() }, 'سوِّ ملخص جديد'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => printSummary(d) }, 'طباعة / PDF')));
+    for (const [k, sec] of d.sections.entries()) {
+      const box = h('div', { class: 'st-card' }, h('div', { class: 'q', style: { color: 'var(--accent)' } }, `${k + 1}. ${sec.title}`));
+      for (const p of sec.points) box.append(h('div', { class: 'a', dir: 'auto', style: { display: 'flex', gap: '8px', alignItems: 'baseline' } }, h('span', { dir: 'auto', style: { flex: 1 } }, p.text), h('button', { class: 'linkbtn', type: 'button', onclick: () => { ov.done(); ctx.openLecture(lid, p.page - 1); } }, 'سلايد ' + p.page)));
+      b.append(box);
+    }
+    if (d.exam?.length) b.append(h('div', { class: 'st-exp' }, h('b', {}, 'احتمال يجي في الاختبار: '), d.exam.join(' · ')));
+  };
+  async function make() {
+    try {
+      busy(ov.body, 'أجهز الملخص…');
+      const { text } = await lectureText(lid);
+      const r = await gemini(`لخّص هذه المحاضرة الطبية لطالب طب سعودي في صفحة وحدة: من ٤ إلى ٨ أقسام، كل قسم بعنوان عربي قصير، وتحته نقاط قصيرة جداً. خل المصطلحات الطبية بالإنجليزي مثل السلايدات، والشرح بالعربي. وحط لكل نقطة رقم السلايد (page) اللي جت منه. وفي exam حط من ٢ إلى ٤ أشياء متوقع تجي في الاختبار.\n\n${text}`, SUM_SCHEMA, null, [], 0.4);
+      const d = { ...r, at: Date.now() };
+      await ctx.api.saveFile('summaries/' + lid + '.json', d);
+      show(d);
+    } catch (e) { errBox(ov.body, e, make); }
+  }
+  const saved = await ctx.api.loadFile('summaries/' + lid + '.json');
+  if (saved?.sections) show(saved); else make();
+}
+function printSummary(d) {
+  const w = window.open('', '_blank');
+  if (!w) return toast('اسمح للنوافذ المنبثقة عشان تطبع');
+  w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>ملخص</title><style>body{font-family:'IBM Plex Sans Arabic',Tahoma,sans-serif;padding:30px;line-height:1.8}h2{color:#2E8F77;margin:18px 0 4px}li{unicode-bidi:plaintext}.p{color:#888;font-size:12px}</style></head><body>${d.sections.map((s, k) => `<h2>${k + 1}. ${esc(s.title)}</h2><ul>${s.points.map(p => `<li>${esc(p.text)} <span class="p">(سلايد ${p.page})</span></li>`).join('')}</ul>`).join('')}${d.exam?.length ? `<p><b>احتمال يجي في الاختبار:</b> ${d.exam.map(esc).join(' · ')}</p>` : ''}</body></html>`);
+  w.document.close(); setTimeout(() => w.print(), 300);
+}
+
+// ---------------- past papers ----------------
+const PAPER_SCHEMA = { type: 'OBJECT', properties: { questions: { type: 'ARRAY', items: { type: 'OBJECT', properties: { q: { type: 'STRING' }, options: { type: 'ARRAY', items: { type: 'STRING' } }, correct: { type: 'INTEGER' }, answer: { type: 'STRING' }, lecture: { type: 'INTEGER' }, page: { type: 'INTEGER' } }, required: ['q', 'lecture'] } } }, required: ['questions'] };
+export async function importPaper(subjectId, file) {
+  const ov = overlay('أسئلة سنوات سابقة', file.name);
+  try {
+    busy(ov.body, 'أقرأ ملف الأسئلة…');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const doc = await ctx.pdfjsLib.getDocument({ data: bytes }).promise;
+    let qtext = '';
+    for (let i = 1; i <= doc.numPages; i++) qtext += '\n' + (await (await doc.getPage(i)).getTextContent()).items.map(x => x.str).join(' ');
+    await doc.destroy();
+    if (qtext.trim().length < 50) throw new Error('الملف ما فيه نص يقرأ (غالباً صور مصوّرة). جرّب ملف فيه نص.');
+    const lecs = Object.values(ctx.lib.nodes).filter(n => n.type === 'lecture' && n.parentId === subjectId);
+    if (!lecs.length) throw new Error('أضف محاضرات المادة أول عشان أربط الأسئلة فيها');
+    busy(ov.body, 'أربط الأسئلة بمحاضراتك…');
+    const outlines = [];
+    for (const [k, l] of lecs.entries()) { try { const t = await lectureText(l.id); outlines.push(`=== LECTURE ${k + 1}: ${l.name} ===${t.text.slice(0, Math.floor(80000 / lecs.length))}`); } catch { outlines.push(`=== LECTURE ${k + 1}: ${l.name} === (no text)`); } }
+    const r = await gemini(`Below is a past exam paper and the student's lectures. Extract EVERY question from the paper (keep wording; include options if MCQ, the 0-based "correct" index if you can determine it from the lectures, or a short "answer" otherwise). For each question set "lecture" = the 1-based number of the lecture that answers it (0 if none) and "page" = the slide number in that lecture.
+
+PAST PAPER:
+${qtext.slice(0, 40000)}
+
+LECTURES:
+${outlines.join('\n\n')}`, PAPER_SCHEMA, null, [], 0.1);
+    const qs = (r.questions || []).map(q => ({ ...q, id: uid(), lid: q.lecture > 0 ? lecs[q.lecture - 1]?.id || null : null, wrong: 0, right: 0 }));
+    const papers = (await ctx.api.loadFile('papers/' + subjectId + '.json'))?.papers || [];
+    papers.push({ id: uid(), name: file.name.replace(/\.pdf$/i, ''), at: Date.now(), questions: qs });
+    await ctx.api.saveFile('papers/' + subjectId + '.json', { papers });
+    ov.done();
+    openPapers(subjectId);
+  } catch (e) { errBox(ov.body, e, null); }
+}
+export async function openPapers(subjectId) {
+  const ov = overlay('أسئلة السنوات السابقة', ctx.node(subjectId)?.name || '');
+  const data = (await ctx.api.loadFile('papers/' + subjectId + '.json')) || { papers: [] };
+  const save = () => ctx.api.saveFile('papers/' + subjectId + '.json', data);
+  const draw = () => {
+    const b = ov.body; b.innerHTML = '';
+    const up = h('button', { class: 'btn primary', type: 'button', html: icon('plus', 16) + 'رفع ملف أسئلة (PDF)', onclick: async () => { const f = await ctx.api.pickPdfs(); if (f[0]) { ov.done(); importPaper(subjectId, f[0]); } } });
+    b.append(h('div', { class: 'st-acts' }, up));
+    if (!data.papers.length) { b.append(h('div', { class: 'st-empty' }, h('div', { style: { fontWeight: 700 } }, 'ما رفعت أسئلة للحين'), h('div', { style: { color: 'var(--muted)' } }, 'ارفع ملف أسئلة سنوات سابقة، وأربط كل سؤال بالمحاضرة والسلايد اللي جوابه فيه.'))); return; }
+    for (const p of data.papers) {
+      const all = p.questions; const wrongOnes = all.filter(q => q.wrong > 0);
+      b.append(h('div', { class: 'st-card' }, h('div', { class: 'q' }, p.name), h('div', { class: 'm' }, h('span', {}, all.length + ' سؤال · ' + all.filter(q => q.lid).length + ' مربوطة بمحاضراتك')),
+        h('div', { class: 'st-acts' },
+          h('button', { class: 'btn', type: 'button', onclick: () => solve(p, all) }, 'حلها كاختبار'),
+          wrongOnes.length ? h('button', { class: 'btn ghost', type: 'button', onclick: () => solve(p, wrongOnes) }, `بس اللي غلطت فيها (${wrongOnes.length})`) : null)));
+      const list = h('div', { class: 'st-list' });
+      for (const q of all.slice(0, 200)) {
+        const ln = q.lid && ctx.node(q.lid);
+        list.append(h('div', { class: 'st-card' }, h('div', { class: 'q ltr', dir: 'auto' }, q.q),
+          h('div', { class: 'm' }, ln ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { ov.done(); ctx.openLecture(q.lid, (q.page || 1) - 1); } }, ln.name + ' · سلايد ' + (q.page || 1)) : h('span', {}, 'ما لقينا محاضرة له'),
+            q.wrong ? h('span', { style: { color: 'var(--danger)' } }, 'غلطت فيه ' + q.wrong) : q.right ? h('span', { style: { color: '#3FBF7F' } }, 'جاوبته صح') : null)));
+      }
+      b.append(list);
+    }
+  };
+  function solve(p, qs) {
+    let i = 0, picked = null, shown = false;
+    const step = () => {
+      const b = ov.body; b.innerHTML = '';
+      if (i >= qs.length) { save(); draw(); return; }
+      const q = qs[i]; ov.setSub(`سؤال ${i + 1} من ${qs.length}`);
+      b.append(h('div', { class: 'st-q ltr', dir: 'auto' }, q.q));
+      const mark = ok => { if (ok) q.right = (q.right || 0) + 1; else q.wrong = (q.wrong || 0) + 1; };
+      if (q.options?.length >= 2 && q.correct != null) {
+        const opts = h('div', { class: 'st-opts' });
+        q.options.forEach((o, k) => opts.append(h('button', { type: 'button', class: 'st-opt ltr' + (picked == null ? '' : k === q.correct ? ' right' : k === picked ? ' wrongp' : ' dim'), dir: 'auto', disabled: picked != null, onclick: () => { picked = k; mark(k === q.correct); step(); } }, h('b', {}, 'ABCDE'[k] || k + 1), h('span', {}, o))));
+        b.append(opts);
+      } else {
+        if (q.options?.length) b.append(h('div', { class: 'st-card' }, ...q.options.map((o, k) => h('div', { class: 'a ltr', dir: 'auto' }, 'ABCDE'[k] + '. ' + o))));
+        if (!shown) b.append(h('button', { class: 'btn primary', type: 'button', onclick: () => { shown = true; step(); } }, 'اظهر الجواب'));
+        else b.append(h('div', { class: 'st-exp ltr', dir: 'auto' }, q.answer || (q.options && q.correct != null ? q.options[q.correct] : 'شوف السلايد')), h('div', { class: 'st-acts' }, h('button', { class: 'btn', type: 'button', onclick: () => { mark(true); next(); } }, 'عرفته'), h('button', { class: 'btn ghost', type: 'button', onclick: () => { mark(false); next(); } }, 'ما عرفته')));
+      }
+      const ln = q.lid && ctx.node(q.lid);
+      if (picked != null) b.append(h('div', { class: 'st-acts' }, h('button', { class: 'btn primary', type: 'button', onclick: next }, 'التالي'), ln ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { save(); ov.done(); ctx.openLecture(q.lid, (q.page || 1) - 1); } }, 'روح لـ ' + ln.name + ' · سلايد ' + (q.page || 1)) : null));
+    };
+    const next = () => { i++; picked = null; shown = false; step(); };
+    step();
+  }
+  draw();
 }

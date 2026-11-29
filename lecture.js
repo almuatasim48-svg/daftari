@@ -1,6 +1,6 @@
 // Lecture view: slides + free writing (pen, highlighter, text anywhere, shapes, eraser) + side notes
 import { getStroke } from './vendor/perfect-freehand.mjs';
-import { h, icon, esc } from './ui.js';
+import { h, icon, esc, modal } from './ui.js';
 
 const PALETTES = {
   pen: [['أسود', '#1B1B1B'], ['أزرق', '#2F6FED'], ['أحمر', '#E5484D'], ['أخضر', '#30A46C'], ['برتقالي', '#F08A4B'], ['بنفسجي', '#8E4EC6'], ['أبيض', '#FFFFFF']],
@@ -11,7 +11,7 @@ PALETTES.shapes = PALETTES.pen;
 const THICK = { pen: [2, 3.5, 6], highlight: [10, 16, 24], shapes: [2, 3.5, 6] };
 const SIZES = [12, 14, 16, 18, 22, 28, 36];
 const SHAPES = [['rect', 'مربع'], ['ellipse', 'دائرة'], ['star', 'نجمة'], ['triangle', 'مثلث'], ['arrow', 'سهم'], ['line', 'خط مستقيم'], ['diamond', 'معين'], ['bubble', 'فقاعة كلام']];
-const TOOLS = [['select', 'تحديد', 'select', 'V'], ['pen', 'قلم', 'pen', 'P'], ['highlight', 'تحديد ملوّن', 'hl', 'H'], ['text', 'كتابة', 'text', 'T'], ['shapes', 'أشكال', 'shapes', 'S'], ['eraser', 'ممحاة', 'eraser', 'E']];
+const TOOLS = [['select', 'تحديد', 'select', 'V'], ['pen', 'قلم', 'pen', 'P'], ['highlight', 'تحديد ملوّن', 'hl', 'H'], ['text', 'كتابة', 'text', 'T'], ['shapes', 'أشكال', 'shapes', 'S'], ['eraser', 'ممحاة', 'eraser', 'E'], ['smart', 'تحديد ذكي', 'smart', 'A'], ['occ', 'غطِّ وتذكّر', 'occ', 'O']];
 const MORE = { pen: 'خيارات القلم', highlight: 'خيارات قلم التحديد', text: 'حجم الخط', shapes: 'اختيار الشكل', eraser: 'نوع الممحاة' };
 const NS = 'http://www.w3.org/2000/svg';
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -32,6 +32,7 @@ export async function openLecture(container, ctx) {
   let saveT = null, saving = false;
   let pop = null;
   const blank = node.kind === 'blank';
+  if (blank && (tool === 'smart' || tool === 'occ')) tool = 'pen';
   const sideNotes = st.notesMode !== 'onslide' && !blank;
   const renders = new Map();
 
@@ -52,6 +53,70 @@ export async function openLecture(container, ctx) {
   root.append(h('div', { class: 'lec-head' },
     h('button', { class: 'btn ghost', type: 'button', style: { height: '36px', padding: '0 10px' }, html: icon('back', 16) + `<span class="ltr">${esc(ctx.subject?.name || 'رجوع')}</span>`, onclick: () => ctx.back() }),
     title, saved, moreBtn, focusBtn));
+  const head = root.querySelector('.lec-head');
+  // night slides
+  const nightBtn = h('button', { class: 'icon-btn' + (st.nightSlides ? ' on' : ''), type: 'button', title: 'سلايدات ليلية', 'aria-label': 'سلايدات ليلية', html: '<svg class="i" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>' });
+  nightBtn.onclick = () => { st.nightSlides = !st.nightSlides; root.classList.toggle('night-slides', st.nightSlides); nightBtn.classList.toggle('on', st.nightSlides); ctx.saveSettings(); };
+  root.classList.toggle('night-slides', !!st.nightSlides);
+  // audio recording
+  let rec = null, audioEl = null;
+  const recBtn = h('button', { class: 'icon-btn', type: 'button', title: 'تسجيل صوت المحاضرة', 'aria-label': 'تسجيل صوت المحاضرة', html: '<svg class="i" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>' });
+  const recLbl = h('span', { class: 'rec-lbl hidden' });
+  recBtn.onclick = async () => {
+    if (rec) { rec.mr.stop(); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toastL('ما قدرت أوصل للمايك. اسمح للمتصفح يستخدمه.'); }
+    const id = Math.random().toString(36).slice(2, 9);
+    const mr = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '' , audioBitsPerSecond: 32000 });
+    const chunks = [];
+    mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+    mr.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const dur = Math.round((Date.now() - rec.start) / 1000);
+      const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+      await api.saveBlob('audio/' + node.id + '-' + id + '.webm', new Uint8Array(await blob.arrayBuffer()));
+      (data.recs ||= []).push({ id, start: rec.start, dur });
+      rec = null; clearInterval(recTimer); recLbl.classList.add('hidden'); recBtn.classList.remove('recording'); scheduleSave();
+      toastL('انحفظ التسجيل. اختر أي شي كتبته وقته بأداة "تحديد" وشغّل الصوت من لحظته.');
+    };
+    mr.start(1000);
+    rec = { id, mr, start: Date.now() };
+    recBtn.classList.add('recording'); recLbl.classList.remove('hidden');
+    const tick = () => { const t = Math.round((Date.now() - rec.start) / 1000); recLbl.textContent = Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+    tick(); recTimer = setInterval(tick, 1000);
+  };
+  let recTimer = null;
+  const stamp = it => { if (rec) it.at = { r: rec.id, t: Math.max(0, Math.round((Date.now() - rec.start) / 1000) - 2) }; return it; };
+  async function playAt(at) {
+    const bytes = await api.loadBlob('audio/' + node.id + '-' + at.r + '.webm');
+    if (!bytes) return toastL('التسجيل ما وصل لهذا الجهاز للحين');
+    if (audioEl) audioEl.pause();
+    audioEl = new Audio(URL.createObjectURL(new Blob([bytes], { type: 'audio/webm' })));
+    audioEl.currentTime = at.t; audioEl.play();
+  }
+  const toastL = t => ctx.toast(t);
+  // pomodoro
+  const pomoBtn = h('button', { class: 'btn ghost pomo', type: 'button', title: 'مؤقت بومودورو: ٢٥ دقيقة تركيز و٥ راحة' });
+  const P = window.__pomo ||= { end: 0, phase: 'idle', round: 0 };
+  const drawPomo = () => {
+    if (P.phase === 'idle') { pomoBtn.innerHTML = '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>بومودورو'; pomoBtn.classList.remove('on'); return; }
+    const left = Math.max(0, P.end - Date.now()), m = Math.floor(left / 60000), s2 = Math.floor(left / 1000) % 60;
+    pomoBtn.innerHTML = `<span class="ltr">${m}:${String(s2).padStart(2, '0')}</span> ${P.phase === 'focus' ? 'تركيز' : 'راحة'}`;
+    pomoBtn.classList.add('on');
+    if (left <= 0) { const wasFocus = P.phase === 'focus'; if (wasFocus) P.round++; P.phase = wasFocus ? 'break' : 'focus'; P.end = Date.now() + (wasFocus ? (P.round % 4 === 0 ? 15 : 5) : 25) * 60000; beep(); toastL(wasFocus ? 'خلصت جلسة التركيز، خذ راحة' : 'خلصت الراحة، يلا نكمل'); }
+  };
+  pomoBtn.onclick = () => { if (P.phase === 'idle') { P.phase = 'focus'; P.end = Date.now() + 25 * 60000; } else { P.phase = 'idle'; } drawPomo(); };
+  const pomoTimer = setInterval(drawPomo, 1000); drawPomo();
+  function beep() { try { const a = new AudioContext(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; o.connect(g); g.connect(a.destination); g.gain.setValueAtTime(0.2, a.currentTime); g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 1.2); o.start(); o.stop(a.currentTime + 1.2); } catch { } }
+  const sumBtn = h('button', { class: 'btn', type: 'button', html: '<svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>ملخص', onclick: () => ctx.openSummary() });
+  head.querySelector('.saved').before(recLbl, recBtn, pomoBtn);
+  const expBtn = h('button', { class: 'icon-btn', type: 'button', title: 'تصدير', 'aria-label': 'تصدير', html: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>', onclick: () => exportDialog() });
+  moreBtn.before(nightBtn, expBtn);
+  // study time: count a minute when the person touched something in the last 2 minutes
+  let lastAct = Date.now();
+  const markAct = () => { lastAct = Date.now(); };
+  root.addEventListener('pointerdown', markAct); document.addEventListener('keydown', markAct); root.addEventListener('wheel', markAct, { passive: true });
+  const actTimer = setInterval(() => { if (document.visibilityState === 'visible' && Date.now() - lastAct < 120000) ctx.onActive && ctx.onActive(); }, 60000);
 
   // ---------- toolbar ----------
   const toolsWrap = h('div', { class: 'tools-wrap' });
@@ -60,6 +125,7 @@ export async function openLecture(container, ctx) {
   const studyBtns = h('div', { class: 'study-btns' },
     h('button', { class: 'btn', type: 'button', html: icon('cards', 16) + 'البطاقات', onclick: () => ctx.openCards() }),
     h('button', { class: 'btn', type: 'button', html: icon('quiz', 16) + 'اختبار', onclick: () => ctx.openQuiz() }));
+  if (!blank) studyBtns.prepend(sumBtn);
   toolsWrap.append(toolbar, strip);
   root.querySelector('.lec-head .saved').before(studyBtns);
   root.append(toolsWrap);
@@ -69,7 +135,9 @@ export async function openLecture(container, ctx) {
     toolbar.innerHTML = '';
     for (const [id, label, ic, key] of TOOLS) {
       const wrap = h('div', { class: 'tool' + (tool === id ? ' on' : '') });
-      const b = h('button', { type: 'button', title: `${label} (${key})`, html: icon(ic) + label });
+      const svgI = ic === 'smart' ? '<svg class="i" viewBox="0 0 24 24"><path d="M4 4h5M4 4v5M20 4h-5M20 4v5M4 20h5M4 20v-5M20 20h-5M20 20v-5"/><path d="M12 8l1.2 2.8L16 12l-2.8 1.2L12 16l-1.2-2.8L8 12l2.8-1.2z"/></svg>' : ic === 'occ' ? '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="6" y="9" width="7" height="3" rx="1" fill="currentColor"/><path d="M6 15h10"/></svg>' : icon(ic);
+      if ((id === 'smart' || id === 'occ') && blank) continue;
+      const b = h('button', { type: 'button', title: `${label} (${key})`, html: svgI + label });
       b.onclick = () => setTool(id);
       wrap.append(b);
       if (MORE[id]) {
@@ -139,7 +207,18 @@ export async function openLecture(container, ctx) {
       add(h('span', { class: 'lbl' }, 'الممحاة'),
         h('button', { type: 'button', class: 'mini' + (m === 'whole' ? ' on' : ''), onclick: () => setPref('eraser', 'mode', 'whole') }, 'تمسح الشي كامل'),
         h('button', { type: 'button', class: 'mini' + (m === 'part' ? ' on' : ''), onclick: () => setPref('eraser', 'mode', 'part') }, 'تمسح جزء من الخط'));
+    } else if (tool === 'smart') {
+      add(h('span', { class: 'lbl' }, 'اسحب مربع على أي جزء من السلايد (كلام أو صورة)، واختر: اشرح لي، أو سوِّ منه بطاقة، أو ترجم'));
+    } else if (tool === 'occ') {
+      const hideAll = st.occHideAll !== false;
+      const cnt = Object.values(data.pages).reduce((n, pg) => n + ((pg.occ || []).length), 0);
+      add(h('span', { class: 'lbl' }, 'ارسم مربعات على الأسماء اللي تبي تحفظها، واضغط على مربع عشان تحذفه'),
+        sep(), h('button', { type: 'button', class: 'mini', onclick: autoCover }, 'تغطية تلقائية للكلام (السلايد الظاهر)'),
+        h('label', { class: 'tog' }, Object.assign(h('input', { type: 'checkbox', checked: hideAll }), { onchange: e => { st.occHideAll = e.target.checked; persist(); } }), 'أخفِ الكل وأسأل عن واحد'),
+        sep(), h('button', { type: 'button', class: 'mini on', style: { fontWeight: 700 }, onclick: saveOcc }, `حفظ كبطاقات (${cnt})`));
     } else add(h('span', { class: 'lbl' }, 'اضغط على أي شي عشان تحركه، Delete تحذفه، ودبل كليك على النص تعدّله'));
+    const si = selItem();
+    if (tool === 'select' && si && si.at) strip.append(sep(), h('button', { type: 'button', class: 'mini on', onclick: () => playAt(si.at) }, 'شغّل الصوت من هنا'));
   }
 
   function openPop(kind, anchor) {
@@ -172,11 +251,13 @@ export async function openLecture(container, ctx) {
   document.addEventListener('pointerdown', onDocDown, true);
 
   function setTool(id) {
+    const prevTool = tool;
     if (editing && id !== 'text') endEdit();
     tool = id; st.lastTool = id; persist();
     if (id !== 'select' && !(id === 'text' && selItem()?.t === 'text')) setSelected(null, false);
     closePop(); drawToolbar(); drawStrip();
     for (const b of boards) b.el.dataset.tool = tool;
+    if (id === 'occ' || prevTool === 'occ') boards.forEach((_, k) => renderPage(k));
   }
   function kindOf(it) { return it.t === 'pen' ? 'pen' : it.t === 'hl' ? 'highlight' : it.t === 'text' ? 'text' : it.t === 'shape' ? 'shapes' : null; }
   function setPref(kind, key, val, live) {
@@ -377,6 +458,13 @@ export async function openLecture(container, ctx) {
     const svg = b.svg;
     while (svg.firstChild) svg.firstChild.remove();
     for (const it of pd.items) if (it.t !== 'text') { const e = itemEl(it); if (e) svg.append(e); }
+    if (tool === 'occ' && pd.occ?.length) {
+      const g0 = geo(i);
+      pd.occ.forEach((bx, k) => {
+        const r = document.createElementNS(NS, 'rect'); r.setAttribute('class', 'occbox'); r.setAttribute('x', bx.x + g0.G); r.setAttribute('y', bx.y + g0.M); r.setAttribute('width', bx.w); r.setAttribute('height', bx.h); r.setAttribute('rx', 4); svg.append(r);
+        const t = document.createElementNS(NS, 'text'); t.setAttribute('class', 'occnum'); t.setAttribute('x', bx.x + g0.G + bx.w / 2); t.setAttribute('y', bx.y + g0.M + bx.h / 2); t.textContent = k + 1; svg.append(t);
+      });
+    }
     if (selected && selected.i === i) {
       const it = pd.items.find(x => x.id === selected.id);
       const bb = it && bbox(it);
@@ -492,7 +580,7 @@ export async function openLecture(container, ctx) {
         e.preventDefault();
         if (editing) { endEdit(); }
         const t = prefs.text;
-        const it = { t: 'text', id: uid(), x: p[0], y: r1(p[1] - t.size * 0.75), s: t.size, c: t.color, b: !!t.bold, it: !!t.italic, html: '' };
+        const it = stamp({ t: 'text', id: uid(), x: p[0], y: r1(p[1] - t.size * 0.75), s: t.size, c: t.color, b: !!t.bold, it: !!t.italic, html: '' });
         pageData(i).items.push(it);
         const tb = h('div', { class: 'tbox', 'data-id': it.id, dir: 'auto' });
         bindText(i, tb); b.texts.append(tb); layoutTexts(i);
@@ -505,6 +593,13 @@ export async function openLecture(container, ctx) {
       if (tool === 'pen' || tool === 'highlight') return drawStroke(i, e, p);
       if (tool === 'shapes') return drawShape(i, e, p);
       if (tool === 'eraser') return erase(i, e, p);
+      if (tool === 'smart') return dragRect(i, e, p, r => smartMenu(i, r));
+      if (tool === 'occ') {
+        const g0 = geo(i); const pd = pageData(i);
+        const hitBox = (pd.occ || []).find(b => p[0] - g0.G >= b.x && p[0] - g0.G <= b.x + b.w && p[1] - g0.M >= b.y && p[1] - g0.M <= b.y + b.h);
+        if (hitBox) { pd.occ = pd.occ.filter(b => b !== hitBox); renderPage(i); scheduleSave(); drawStrip(); return; }
+        return dragRect(i, e, p, r => { if (r.w < 6 || r.h < 4) return; (pd.occ ||= []).push({ id: uid(), x: r1(r.x - g0.G), y: r1(r.y - g0.M), w: r1(r.w), h: r1(r.h) }); renderPage(i); scheduleSave(); drawStrip(); });
+      }
       if (tool === 'select') {
         const hit = hitTest(i, p);
         if (hit) { setSelected({ i, id: hit.id }); dragMove(i, hit, e); }
@@ -548,7 +643,7 @@ export async function openLecture(container, ctx) {
       }
       if (fin.length === 1) fin = [fin[0], [fin[0][0] + 0.1, fin[0][1] + 0.1]];
       pushUndo(i);
-      pageData(i).items.push(hl ? { t: 'hl', id: uid(), pts: fin, c: pr.color, w: pr.size } : { t: 'pen', id: uid(), pts: fin, c: pr.color, w: pr.size, sm: !!pr.smooth });
+      pageData(i).items.push(stamp(hl ? { t: 'hl', id: uid(), pts: fin, c: pr.color, w: pr.size } : { t: 'pen', id: uid(), pts: fin, c: pr.color, w: pr.size, sm: !!pr.smooth }));
       renderPage(i); scheduleSave();
     });
   }
@@ -572,7 +667,7 @@ export async function openLecture(container, ctx) {
       if (live) live.remove();
       if (Math.abs(gw) < 4 && Math.abs(gh) < 4) { if (it.kind === 'line' || it.kind === 'arrow') { gw = 90; gh = 0; } else { gw = 80; gh = 80; } }
       pushUndo(i);
-      pageData(i).items.push({ t: 'shape', id: it.id, kind: it.kind, x: r1(it.x), y: r1(it.y), gw: r1(gw), gh: r1(gh), c: it.c, w: sw, f: it.f });
+      pageData(i).items.push(stamp({ t: 'shape', id: it.id, kind: it.kind, x: r1(it.x), y: r1(it.y), gw: r1(gw), gh: r1(gh), c: it.c, w: sw, f: it.f }));
       renderPage(i); scheduleSave();
     });
   }
@@ -652,6 +747,210 @@ export async function openLecture(container, ctx) {
     tgt.addEventListener('pointermove', mv); tgt.addEventListener('pointerup', up);
   }
 
+  // ---------- smart select / occlusion helpers ----------
+  function dragRect(i, e, p0, done) {
+    e.preventDefault();
+    const tmp = document.createElementNS(NS, 'rect'); tmp.setAttribute('class', 'dragrect'); boards[i].svg.append(tmp);
+    let r = { x: p0[0], y: p0[1], w: 0, h: 0 };
+    capture(e, ev => { const q = boardPt(i, ev); r = { x: Math.min(p0[0], q[0]), y: Math.min(p0[1], q[1]), w: Math.abs(q[0] - p0[0]), h: Math.abs(q[1] - p0[1]) }; tmp.setAttribute('x', r.x); tmp.setAttribute('y', r.y); tmp.setAttribute('width', r.w); tmp.setAttribute('height', r.h); }, () => { tmp.remove(); done(r, i); });
+  }
+  const textItems = new Map();
+  async function pageTextItems(i) {
+    if (textItems.has(i)) return textItems.get(i);
+    const pg = await doc.getPage(i + 1); const vp = pg.getViewport({ scale: 1 });
+    const tc = await pg.getTextContent();
+    const out = tc.items.filter(x => x.str && x.str.trim()).map(x => { const [X, Y] = vp.convertToViewportPoint(x.transform[4], x.transform[5]); const hgt = Math.hypot(x.transform[2], x.transform[3]) || 10; return { x: X, y: Y - hgt, w: x.width, h: hgt * 1.15, str: x.str }; });
+    textItems.set(i, out); return out;
+  }
+  async function textInRect(i, rp) { const items = await pageTextItems(i); return items.filter(t => t.x < rp.x + rp.w && t.x + t.w > rp.x && t.y < rp.y + rp.h && t.y + t.h > rp.y).map(t => t.str).join(' ').replace(/\s+/g, ' ').trim(); }
+  function cropImage(i, rp) {
+    const c = boards[i].canvas; const k = c.width / sizes[i].W;
+    const sw = Math.max(1, rp.w * k), sh = Math.max(1, rp.h * k), scale = Math.min(1, 1024 / Math.max(sw, sh));
+    const o = document.createElement('canvas'); o.width = Math.round(sw * scale); o.height = Math.round(sh * scale);
+    o.getContext('2d').drawImage(c, rp.x * k, rp.y * k, sw, sh, 0, 0, o.width, o.height);
+    return o.toDataURL('image/jpeg', 0.85);
+  }
+  async function region(i, r) {
+    const g0 = geo(i);
+    const rp = { x: Math.max(0, r.x - g0.G), y: Math.max(0, r.y - g0.M), w: r.w, h: r.h };
+    const text = await textInRect(i, rp);
+    const image = boards[i].rendered ? cropImage(i, rp) : null;
+    return { lid: node.id, page: i + 1, text, image: text.length > 400 ? null : image };
+  }
+  function smartMenu(i, r) {
+    if (r.w < 8 || r.h < 6) return;
+    const bx = boards[i].el.getBoundingClientRect(), s = S();
+    const x = bx.left + (r.x + r.w) * s, y = bx.top + (r.y + r.h) * s + 6;
+    ctx.menu(x, y, [
+      { label: 'اشرح لي هذا', onClick: async () => explainPanel(await region(i, r)) },
+      { label: 'سوِّ منه بطاقة', onClick: async () => cardPanel(await region(i, r)) },
+      { label: 'ترجم للعربي', onClick: async () => translatePanel(await region(i, r)) },
+      { label: 'هايلايت أصفر', onClick: () => { pushUndo(i); pageData(i).items.push(stamp({ t: 'shape', id: uid(), kind: 'rect', x: r.x, y: r.y, gw: r.w, gh: r.h, c: '#FFE27A', w: 0.5, f: true })); renderPage(i); scheduleSave(); } }
+    ]);
+  }
+  let panel = null;
+  function openPanel(titleTxt) {
+    if (panel) panel.remove();
+    const body = h('div', { class: 'ai-body' });
+    panel = h('div', { class: 'ai-panel' }, h('div', { class: 'ai-head' }, h('b', {}, titleTxt), h('span', { style: { flex: 1 } }), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'إغلاق', html: '<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>', onclick: () => { panel.remove(); panel = null; } })), body);
+    root.append(panel);
+    return body;
+  }
+  const spin = (body, t) => { body.innerHTML = ''; body.append(h('div', { class: 'st-busy', style: { margin: '30px auto' } }, h('div', { class: 'spin' }), h('div', {}, t))); };
+  const fail = (body, e) => { body.innerHTML = ''; body.append(h('div', { style: { color: 'var(--danger)' }, class: 'ltr' }, e.code === 'nokey' ? 'يحتاج مفتاح الذكاء الاصطناعي من الإعدادات' : e.message)); };
+  async function explainPanel(reg, simpler) {
+    const body = openPanel('الشرح · سلايد ' + reg.page);
+    spin(body, 'أشرح لك…');
+    try {
+      const r = await ctx.study.explainRegion({ ...reg, simpler });
+      body.innerHTML = '';
+      body.append(h('p', { dir: 'auto', class: 'ai-text' }, r.explanation));
+      if (r.clinical) body.append(h('div', { class: 'st-exp', dir: 'auto' }, h('b', {}, 'مثال سريري: '), r.clinical));
+      body.append(h('div', { class: 'st-acts' },
+        h('button', { class: 'btn', type: 'button', onclick: () => explainPanel(reg, true) }, 'بسّطه أكثر'),
+        h('button', { class: 'btn', type: 'button', onclick: () => { const pd = pageData(reg.page - 1); pd.note = (pd.note ? pd.note + '\n\n' : '') + r.explanation + (r.clinical ? '\nمثال سريري: ' + r.clinical : ''); const b = boards[reg.page - 1]; if (b.note) { b.note._ta.value = pd.note; b.note._grow(); } scheduleSave(); toastL(sideNotes ? 'انحفظ في ملاحظة السلايد' : 'انحفظ في ملاحظات السلايد'); } }, 'احفظه كملاحظة'),
+        h('button', { class: 'btn primary', type: 'button', onclick: () => cardPanel(reg) }, 'سوِّ منه بطاقة')));
+    } catch (e) { fail(body, e); }
+  }
+  async function cardPanel(reg) {
+    const body = openPanel('بطاقة جديدة · سلايد ' + reg.page);
+    spin(body, 'أجهز البطاقة…');
+    try {
+      const r = await ctx.study.cardFromRegion(reg);
+      body.innerHTML = '';
+      const q = h('textarea', { class: 'field ai-edit', dir: 'auto' }); q.value = r.q;
+      const a = h('textarea', { class: 'field ai-edit', dir: 'auto' }); a.value = r.a;
+      body.append(h('label', { class: 'ai-lbl' }, 'السؤال', q), h('label', { class: 'ai-lbl' }, 'الجواب', a),
+        h('div', { class: 'st-acts' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { await ctx.study.addCard(node.id, reg.page, q.value.trim(), a.value.trim()); toastL('انضافت البطاقة لمراجعتك'); panel.remove(); panel = null; } }, 'حفظ البطاقة'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => cardPanel(reg) }, 'غيرها')));
+    } catch (e) { fail(body, e); }
+  }
+  async function translatePanel(reg) {
+    const body = openPanel('الترجمة · سلايد ' + reg.page);
+    spin(body, 'أترجم…');
+    try { const r = await ctx.study.translateRegion(reg); body.innerHTML = ''; body.append(h('p', { dir: 'auto', class: 'ai-text' }, r.ar)); }
+    catch (e) { fail(body, e); }
+  }
+  async function autoCover() {
+    // the page whose slide is most visible
+    const vr = pagesEl.getBoundingClientRect(); let best = 0, bestA = -1;
+    boards.forEach((b, k) => { const r = b.el.getBoundingClientRect(); const a = Math.max(0, Math.min(r.bottom, vr.bottom) - Math.max(r.top, vr.top)); if (a > bestA) { bestA = a; best = k; } });
+    const items = (await pageTextItems(best)).filter(t => t.str.trim().length >= 2 && t.str.trim().length <= 40 && t.w > 8);
+    const pd = pageData(best); pd.occ ||= [];
+    for (const t of items) pd.occ.push({ id: uid(), x: r1(t.x - 2), y: r1(t.y - 1), w: r1(t.w + 4), h: r1(t.h + 2) });
+    renderPage(best); scheduleSave(); drawStrip();
+    toastL(items.length ? `غطيت ${items.length} كلمة في سلايد ${best + 1}. اضغط على أي مربع ما تبيه عشان تحذفه.` : 'ما لقيت كلام قصير أغطيه في هذا السلايد');
+  }
+  async function saveOcc() {
+    let total = 0;
+    for (const [pi, pg] of Object.entries(data.pages)) {
+      const i = Number(pi);
+      if (!pg.occ) continue;
+      const texts = [];
+      for (const b of pg.occ) texts.push(await textInRect(i, b));
+      total += await ctx.study.syncOcclusion(node.id, i, pg.occ, sizes[i].W, sizes[i].H, texts);
+    }
+    await flush();
+    toastL(total ? `انحفظت ${total} بطاقة "غطِّ وتذكّر". تلقاها في البطاقات.` : 'ما فيه مربعات للحين');
+  }
+
+  // ---------- export ----------
+  async function exportDialog() {
+    const r = await modal((box, close) => {
+      let kind = 'ink';
+      const opts = [['ink', 'PDF مع كتاباتي ورسوماتي'], ['notes', 'PDF مع الملاحظات الجانبية تحت كل سلايد'], ['anki', 'البطاقات كملف Anki (نص)']];
+      const list = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+      for (const [k, l] of opts) list.append(h('label', { style: { flexDirection: 'row', alignItems: 'center', gap: '8px', color: 'var(--text)' } }, Object.assign(h('input', { type: 'radio', name: 'exk', checked: k === kind, style: { accentColor: 'var(--accent)', width: '18px', height: '18px' } }), { onchange: () => kind = k }), l));
+      const from = h('input', { class: 'field ltr', type: 'number', min: 1, max: sizes.length, value: 1, style: { width: '90px' } });
+      const to = h('input', { class: 'field ltr', type: 'number', min: 1, max: sizes.length, value: sizes.length, style: { width: '90px' } });
+      box.append(h('h3', {}, 'تصدير'), list, h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('span', { class: 'muted' }, blank ? 'الصفحات من' : 'السلايدات من'), from, h('span', { class: 'muted' }, 'إلى'), to),
+        h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: () => close({ kind, from: Math.max(1, +from.value || 1), to: Math.min(sizes.length, +to.value || sizes.length) }) }, 'تصدير'), h('button', { class: 'btn ghost', type: 'button', onclick: () => close(null) }, 'إلغاء')));
+    });
+    if (!r) return;
+    if (r.kind === 'anki') return exportAnki();
+    toastL('أجهز الملف…');
+    try {
+      await flush();
+      const { PDFDocument } = await import('./vendor/pdf-lib.mjs');
+      const out = await PDFDocument.create();
+      for (let i = r.from - 1; i <= r.to - 1; i++) {
+        const { canvas, w, hgt } = await composePage(i, r.kind === 'notes');
+        const jpg = await out.embedJpg(await (await fetch(canvas.toDataURL('image/jpeg', 0.9))).arrayBuffer());
+        const page = out.addPage([w, hgt]);
+        page.drawImage(jpg, { x: 0, y: 0, width: w, height: hgt });
+      }
+      download(new Blob([await out.save()], { type: 'application/pdf' }), node.name + '.pdf');
+    } catch (e) { toastL('ما قدرت أصدّر: ' + e.message); }
+  }
+  async function exportAnki() {
+    const cards = (await ctx.study.loadCards(node.id)).filter(c => c.type !== 'occ');
+    if (!cards.length) return toastL('ما فيه بطاقات نصية للمحاضرة هذي');
+    const clean = t => String(t).replace(/[\t\n\r]+/g, ' ');
+    download(new Blob(['#separator:tab\n#html:false\n' + cards.map(c => clean(c.q) + '\t' + clean(c.a)).join('\n')], { type: 'text/plain' }), node.name + ' - Anki.txt');
+    toastL('في أنكي: File ← Import واختر الملف');
+  }
+  function download(blob, name) { const a = h('a', { href: URL.createObjectURL(blob), download: name.replace(/[\\/:*?"<>|]/g, '-') }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
+  async function composePage(i, withNotes) {
+    const g = geo(i), k = 2;
+    const pd = pageData(i);
+    const noteTxt = withNotes ? (pd.note || '').trim() : '';
+    const tmp = document.createElement('canvas').getContext('2d');
+    tmp.font = `${13 * k}px Plex, Tahoma, sans-serif`;
+    const noteLines = noteTxt ? wrap(tmp, noteTxt, (g.BW - 40) * k) : [];
+    const noteH = noteLines.length ? 30 + noteLines.length * 20 : 0;
+    const w = g.BW, hgt = g.BH + noteH;
+    const c = document.createElement('canvas'); c.width = w * k; c.height = hgt * k;
+    const x = c.getContext('2d');
+    x.fillStyle = '#F4F5F7'; x.fillRect(0, 0, c.width, g.BH * k);
+    // slide
+    if (blank) {
+      x.fillStyle = '#fff'; x.fillRect(g.G * k, g.M * k, g.W * k, g.H * k);
+      const style = data.paper || 'lined'; x.strokeStyle = '#dbe4ee'; x.lineWidth = 1;
+      if (style === 'lined') for (let y = 56; y < g.H; y += 28) { x.beginPath(); x.moveTo(g.G * k, (g.M + y) * k); x.lineTo((g.G + g.W) * k, (g.M + y) * k); x.stroke(); }
+      if (style === 'grid') { for (let y = 28; y < g.H; y += 28) { x.beginPath(); x.moveTo(g.G * k, (g.M + y) * k); x.lineTo((g.G + g.W) * k, (g.M + y) * k); x.stroke(); } for (let xx = 28; xx < g.W; xx += 28) { x.beginPath(); x.moveTo((g.G + xx) * k, g.M * k); x.lineTo((g.G + xx) * k, (g.M + g.H) * k); x.stroke(); } }
+    } else {
+      const pg = await doc.getPage(i + 1);
+      const vp = pg.getViewport({ scale: k });
+      const sc = document.createElement('canvas'); sc.width = vp.width; sc.height = vp.height;
+      await pg.render({ canvasContext: sc.getContext('2d'), viewport: vp }).promise;
+      x.drawImage(sc, g.G * k, g.M * k, g.W * k, g.H * k);
+    }
+    // ink
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', `0 0 ${g.BW} ${g.BH}`); svg.setAttribute('width', g.BW * k); svg.setAttribute('height', g.BH * k);
+    for (const it of pd.items) if (it.t !== 'text') { const e = itemEl(it); if (e) svg.append(e); }
+    const img = new Image();
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    await img.decode().catch(() => { });
+    x.drawImage(img, 0, 0, g.BW * k, g.BH * k);
+    // typed text
+    for (const it of pd.items.filter(t => t.t === 'text')) {
+      const txt = it.html.replace(/<div>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+      if (!txt) continue;
+      x.font = `${it.it ? 'italic ' : ''}${it.b ? 700 : 400} ${it.s * k}px Plex, Tahoma, sans-serif`;
+      x.fillStyle = it.c; x.textBaseline = 'top';
+      const maxw = maxW(i, it) * k;
+      const lines = txt.split('\n').flatMap(l => wrap(x, l, maxw));
+      const rtl = /^[^A-Za-z]*[\u0600-\u06FF]/.test(txt);
+      const width = Math.min(maxw, Math.max(...lines.map(l => x.measureText(l).width)));
+      x.direction = rtl ? 'rtl' : 'ltr'; x.textAlign = rtl ? 'right' : 'left';
+      lines.forEach((l, n) => x.fillText(l, (it.x + 4) * k + (rtl ? width : 0), (it.y + 2) * k + n * it.s * 1.45 * k));
+    }
+    // notes below
+    if (noteLines.length) {
+      x.fillStyle = '#fff'; x.fillRect(0, g.BH * k, c.width, noteH * k);
+      x.fillStyle = '#222'; x.font = `${13 * k}px Plex, Tahoma, sans-serif`; x.textBaseline = 'top'; x.direction = 'rtl'; x.textAlign = 'right';
+      noteLines.forEach((l, n) => x.fillText(l, (g.BW - 20) * k, (g.BH + 15 + n * 20) * k));
+    }
+    return { canvas: c, w, hgt };
+  }
+  function wrap(x, text, maxw) {
+    const words = String(text).split(/\s+/); const out = []; let cur = '';
+    for (const wd of words) { const t = cur ? cur + ' ' + wd : wd; if (x.measureText(t).width > maxw && cur) { out.push(cur); cur = wd; } else cur = t; }
+    if (cur) out.push(cur);
+    return out.length ? out : [''];
+  }
+
   // ---------- keyboard ----------
   const onKey = e => {
     const typing = e.target.closest && (e.target.closest('.tbox[contenteditable=true]') || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT');
@@ -668,7 +967,7 @@ export async function openLecture(container, ctx) {
       pushUndo(selected.i); const i = selected.i; pageData(i).items = pageData(i).items.filter(x => x.id !== selected.id); selected = null; renderPage(i); scheduleSave(); drawStrip(); return;
     }
     if (e.key === 'Escape') { setSelected(null); return; }
-    const map = { v: 'select', p: 'pen', h: 'highlight', t: 'text', s: 'shapes', e: 'eraser' };
+    const map = { v: 'select', p: 'pen', h: 'highlight', t: 'text', s: 'shapes', e: 'eraser', a: 'smart', o: 'occ' };
     const k = e.code && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
     if (map[k]) { e.preventDefault(); setTool(map[k]); }
   };
@@ -690,6 +989,8 @@ export async function openLecture(container, ctx) {
       if (saveT) await flush();
       closed = true;
       document.removeEventListener('keydown', onKey);
+      clearInterval(pomoTimer); clearInterval(actTimer); document.removeEventListener('keydown', markAct);
+      if (rec) rec.mr.stop(); if (audioEl) audioEl.pause();
       window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide);
       document.removeEventListener('pointerdown', onDocDown, true);
       io.disconnect(); ro.disconnect();
