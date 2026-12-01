@@ -314,7 +314,7 @@ mark { background: #FFE27A; color: #1B1B1B; border-radius: 3px; padding: 0 2px; 
 
 /* ---------- smart select, occlusion, AI panel, night slides, recording ---------- */
 .ink .dragrect { fill: rgba(94,194,168,.12); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
-.ink .occbox { fill: rgba(94,194,168,.82); stroke: #2E8F77; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.ink .occbox { fill: #5EC2A8; fill-opacity: 1; stroke: #2E8F77; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .ink .occnum { fill: #0B1F1A; font: 700 12px Plex, sans-serif; text-anchor: middle; dominant-baseline: central; }
 .board[data-tool=smart], .board[data-tool=occ] { cursor: crosshair; }
 .board[data-tool=smart] .tbox, .board[data-tool=occ] .tbox { pointer-events: none; }
