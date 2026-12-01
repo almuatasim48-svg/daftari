@@ -211,7 +211,9 @@ async function cycle() {
       if (Date.parse(f.modifiedTime) <= (lf?.mtime || 0)) { state.files[rel] = { id: f.id, remoteModified: f.modifiedTime }; continue; }
       state.dirty = state.dirty.filter(r => r !== rel);
     }
-    await putFile(rel, storeAs(rel, await downloadBytes(f.id)), Date.parse(f.modifiedTime));
+    const bytes = await downloadBytes(f.id);
+    if (state.dirty.includes(rel)) continue; // edited locally while downloading: keep the local edit, it uploads below
+    await putFile(rel, storeAs(rel, bytes), Date.parse(f.modifiedTime));
     state.files[rel] = { id: f.id, remoteModified: f.modifiedTime };
     pulled.push(rel); await saveState();
   }

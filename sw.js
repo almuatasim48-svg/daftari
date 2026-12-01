@@ -1,5 +1,5 @@
 // Network first so updates show up right away; the cache is only a fallback when offline
-const CACHE = 'daftari-v6';
+const CACHE = 'daftari-v7';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);

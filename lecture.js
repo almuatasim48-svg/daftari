@@ -24,6 +24,9 @@ export async function openLecture(container, ctx) {
   let tool = st.lastTool && TOOLS.some(t => t[0] === st.lastTool) ? st.lastTool : 'pen';
   let zoom = st.zoom || 1;
   let data = await api.loadLecture(node.id);
+  // Edits made right before a refresh/close are kept in a synchronous backup, because the async save can be cut off by the page unloading
+  const BK = 'daftari.unsaved.' + node.id;
+  try { const bk = JSON.parse(localStorage.getItem(BK) || 'null'); if (bk && bk.data) { data = bk.data; await api.saveLecture(node.id, data); } localStorage.removeItem(BK); } catch { }
   data.pages ||= {};
   let doc = null, sizes = [], boards = [], fit = 1, closed = false;
   let selected = null; // {i, id}
@@ -516,7 +519,7 @@ export async function openLecture(container, ctx) {
   const doRedo = () => swap(redo, undo);
   function scheduleSave() {
     saved.lastChild.textContent = 'جاري الحفظ…'; saved.firstChild.style.background = '#E8C46A';
-    clearTimeout(saveT); saveT = setTimeout(flush, 700);
+    clearTimeout(saveT); saveT = setTimeout(flush, 300);
   }
   async function flush() {
     clearTimeout(saveT); saveT = null;
@@ -524,6 +527,7 @@ export async function openLecture(container, ctx) {
     saving = true;
     await api.saveLecture(node.id, data);
     saving = false;
+    try { localStorage.removeItem(BK); } catch { }
     saved.lastChild.textContent = 'محفوظ'; saved.firstChild.style.background = '#3FBF7F';
   }
 
@@ -972,7 +976,13 @@ export async function openLecture(container, ctx) {
     if (map[k]) { e.preventDefault(); setTool(map[k]); }
   };
   document.addEventListener('keydown', onKey);
-  const onHide = () => { if (editing) syncEditing(); if (saveT) { clearTimeout(saveT); saveT = null; api.saveLecture(node.id, data); } };
+  const onHide = () => {
+    if (editing) syncEditing();
+    if (saveT || saving) {
+      try { localStorage.setItem(BK, JSON.stringify({ at: Date.now(), data })); } catch { }
+      if (saveT) { clearTimeout(saveT); saveT = null; api.saveLecture(node.id, data).then(() => { try { localStorage.removeItem(BK); } catch { } }); }
+    }
+  };
   window.addEventListener('pagehide', onHide);
   document.addEventListener('visibilitychange', onHide);
 
