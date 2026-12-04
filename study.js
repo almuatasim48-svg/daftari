@@ -27,31 +27,54 @@ async function models() {
     } catch (e) { modelsP = null; throw e; }
   })();
 }
+// Thinking makes Gemini 2.5/3 several times slower; our tasks (cards, MCQs) don't need it
+function thinkingFor(model) {
+  const v = ver(model);
+  if (v >= 3) return { thinkingLevel: 'low' };
+  if (v >= 2.5) return { thinkingBudget: 0 };
+  return null;
+}
+const TIMEOUT = 50000; // a call that hangs longer than this is abandoned and the next model is tried
 async function callModel(model, body) {
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key())}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const j = await r.json().catch(() => ({}));
-  return { status: r.status, j };
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), TIMEOUT);
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key())}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
+    const j = await r.json().catch(() => ({}));
+    return { status: r.status, j };
+  } catch (e) {
+    if (e.name === 'AbortError') return { status: 408, j: { error: { message: 'تأخر أكثر من ' + TIMEOUT / 1000 + ' ثانية' } } };
+    return { status: 0, j: { error: { message: 'ما قدر يتصل بـ Gemini، تأكد من النت' } } };
+  } finally { clearTimeout(t); }
 }
 export async function gemini(prompt, schema, onStatus, images = [], temperature = 0.9) {
   if (!key()) throw Object.assign(new Error('nokey'), { code: 'nokey' });
   const list = await models();
-  const order = goodModel ? [goodModel, ...list.filter(m => m !== goodModel)] : list;
+  goodModel ||= localStorage.getItem('daftari.goodModel');
+  const order = goodModel && list.includes(goodModel) ? [goodModel, ...list.filter(m => m !== goodModel)] : list;
   const parts = [...images.map(u => ({ inline_data: { mime_type: u.slice(5, u.indexOf(';')), data: u.slice(u.indexOf(',') + 1) } })), { text: prompt }];
-  const body = { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature } };
+  const base = { responseMimeType: 'application/json', responseSchema: schema, temperature };
+  const t0 = Date.now();
   let last = '';
   for (const model of order) {
+    let thinking = thinkingFor(model);
     for (let attempt = 0; attempt < 2; attempt++) {
-      onStatus && onStatus(model);
+      onStatus && onStatus(model, Math.round((Date.now() - t0) / 1000));
+      const body = { contents: [{ role: 'user', parts }], generationConfig: thinking ? { ...base, thinkingConfig: thinking } : base };
       const { status, j } = await callModel(model, body);
       if (!j.error && status < 300) {
-        const txt = j.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
-        try { const out = JSON.parse(txt); goodModel = model; return out; } catch { last = 'رد غير مفهوم من Gemini'; break; }
+        const txt = j.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text || '').join('') || '';
+        try { const out = JSON.parse(txt); goodModel = model; try { localStorage.setItem('daftari.goodModel', model); } catch { } return out; } catch { last = 'رد غير مفهوم من Gemini'; break; }
       }
-      last = `${model}: ${j.error?.message || 'HTTP ' + status}`;
-      const quotaZero = /limit: 0|quota/i.test(j.error?.message || '') && !/retry in [0-9]/i.test(j.error?.message || '');
+      const msg = j.error?.message || 'HTTP ' + status;
+      last = `${model}: ${msg}`;
+      if (status === 400 && thinking && /thinking/i.test(msg)) { thinking = null; attempt--; continue; } // model doesn't accept the thinking setting: same model without it
+      const quotaZero = /limit: 0|quota/i.test(msg) && !/retry in [0-9]/i.test(msg);
       if (status === 503 && attempt === 0) { await new Promise(r => setTimeout(r, 2500)); continue; }
       if (status === 429 && !quotaZero && attempt === 0) { await new Promise(r => setTimeout(r, 3000)); continue; }
-      if (status === 400 && /API key/i.test(j.error?.message || '')) throw new Error(j.error.message);
+      if (status === 400 && /API key/i.test(msg)) throw new Error(msg);
+      if (status === 0) throw new Error(msg);
+      if (goodModel === model) { goodModel = null; try { localStorage.removeItem('daftari.goodModel'); } catch { } }
       break; // try next model
     }
   }
@@ -136,7 +159,15 @@ function overlay(title, sub) {
   document.getElementById('layer').append(bg);
   return { body, done, bg, setSub: t => { head.querySelector('.st-sub').textContent = t; } };
 }
-function busy(body, text) { body.innerHTML = ''; body.append(h('div', { class: 'st-busy' }, h('div', { class: 'spin' }), h('div', {}, text))); }
+// spinner + a live seconds counter, so a slow reply doesn't look frozen
+function busy(body, text) {
+  body.innerHTML = '';
+  const sec = h('small', { style: { color: 'var(--muted)', fontSize: '12px' } }, '');
+  const box = h('div', { class: 'st-busy' }, h('div', { class: 'spin' }), sec, h('div', {}, text));
+  body.append(box);
+  const t0 = Date.now();
+  const tm = setInterval(() => { if (!box.isConnected) return clearInterval(tm); const s = Math.round((Date.now() - t0) / 1000); sec.textContent = s >= 3 ? s + ' ثانية' + (s >= 40 ? ' — أحاول بنموذج ثاني لو ما رد' : '') : ''; }, 1000);
+}
 function errBox(body, e, retry) {
   body.innerHTML = '';
   const nokey = e.code === 'nokey' || /API key/i.test(e.message);
