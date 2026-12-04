@@ -27,17 +27,21 @@ async function models() {
     } catch (e) { modelsP = null; throw e; }
   })();
 }
-// Thinking makes Gemini 2.5/3 several times slower; our tasks (cards, MCQs) don't need it
-function thinkingFor(model) {
+// Thinking makes Gemini 2.5/3 several times slower; cards and MCQs don't need it.
+// For 3.x try 'minimal' first, then 'low', then no setting, depending on what the model accepts.
+function thinkingSteps(model) {
   const v = ver(model);
-  if (v >= 3) return { thinkingLevel: 'low' };
-  if (v >= 2.5) return { thinkingBudget: 0 };
-  return null;
+  if (v >= 3) return [{ thinkingLevel: 'minimal' }, { thinkingLevel: 'low' }, null];
+  if (v >= 2.5) return [{ thinkingBudget: 0 }, null];
+  return [null];
 }
-const TIMEOUT = 50000; // a call that hangs longer than this is abandoned and the next model is tried
-async function callModel(model, body) {
+const TIMEOUT = 60000;  // hard limit for one call
+const HEDGE = 12000;    // no answer after this → start a second model in parallel, first one back wins
+async function callModel(model, body, outer) {
   const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), TIMEOUT);
+  const stop = () => ac.abort();
+  outer.addEventListener('abort', stop);
+  const t = setTimeout(stop, TIMEOUT);
   try {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key())}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
     const j = await r.json().catch(() => ({}));
@@ -45,40 +49,70 @@ async function callModel(model, body) {
   } catch (e) {
     if (e.name === 'AbortError') return { status: 408, j: { error: { message: 'تأخر أكثر من ' + TIMEOUT / 1000 + ' ثانية' } } };
     return { status: 0, j: { error: { message: 'ما قدر يتصل بـ Gemini، تأكد من النت' } } };
-  } finally { clearTimeout(t); }
+  } finally { clearTimeout(t); outer.removeEventListener('abort', stop); }
+}
+const thinkOk = JSON.parse(localStorage.getItem('daftari.thinkOk') || '{}'); // which thinking setting each model accepted last time
+// one model, with its own small retries; resolves to the parsed JSON or throws
+async function runModel(model, base, parts, outer) {
+  let steps = thinkingSteps(model);
+  if (model in thinkOk) steps = [thinkOk[model], ...steps.filter(x => JSON.stringify(x) !== JSON.stringify(thinkOk[model]))];
+  let si = 0, retried = false;
+  while (true) {
+    const thinking = steps[si];
+    const body = { contents: [{ role: 'user', parts }], generationConfig: thinking ? { ...base, thinkingConfig: thinking } : base };
+    const { status, j } = await callModel(model, body, outer);
+    if (outer.aborted) throw Object.assign(new Error('cancelled'), { cancelled: true });
+    if (!j.error && status < 300) {
+      thinkOk[model] = thinking; try { localStorage.setItem('daftari.thinkOk', JSON.stringify(thinkOk)); } catch { }
+      const txt = j.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text || '').join('') || '';
+      try { return JSON.parse(txt); } catch { throw new Error(model + ': رد غير مفهوم من Gemini'); }
+    }
+    const msg = j.error?.message || 'HTTP ' + status;
+    if (status === 400 && thinking && /think/i.test(msg) && si < steps.length - 1) { si++; continue; }
+    if (status === 400 && /API key/i.test(msg)) throw Object.assign(new Error(msg), { fatal: true });
+    if (status === 0) throw Object.assign(new Error(msg), { fatal: true });
+    const quotaZero = /limit: 0|quota/i.test(msg) && !/retry in [0-9]/i.test(msg);
+    if (!retried && (status === 503 || (status === 429 && !quotaZero))) { retried = true; await new Promise(r => setTimeout(r, 2500)); continue; }
+    throw new Error(`${model}: ${msg}`);
+  }
 }
 export async function gemini(prompt, schema, onStatus, images = [], temperature = 0.9) {
   if (!key()) throw Object.assign(new Error('nokey'), { code: 'nokey' });
   const list = await models();
   goodModel ||= localStorage.getItem('daftari.goodModel');
-  const order = goodModel && list.includes(goodModel) ? [goodModel, ...list.filter(m => m !== goodModel)] : list;
+  const order = goodModel && list.includes(goodModel) ? [goodModel, ...list.filter(m => m !== goodModel)] : [...list];
+  // the parallel backup prefers a flash-lite model: they answer fastest
+  const liteIdx = order.findIndex((m, i) => i > 0 && /lite/.test(m));
+  if (liteIdx > 1) order.splice(1, 0, ...order.splice(liteIdx, 1));
   const parts = [...images.map(u => ({ inline_data: { mime_type: u.slice(5, u.indexOf(';')), data: u.slice(u.indexOf(',') + 1) } })), { text: prompt }];
   const base = { responseMimeType: 'application/json', responseSchema: schema, temperature };
-  const t0 = Date.now();
-  let last = '';
-  for (const model of order) {
-    let thinking = thinkingFor(model);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      onStatus && onStatus(model, Math.round((Date.now() - t0) / 1000));
-      const body = { contents: [{ role: 'user', parts }], generationConfig: thinking ? { ...base, thinkingConfig: thinking } : base };
-      const { status, j } = await callModel(model, body);
-      if (!j.error && status < 300) {
-        const txt = j.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text || '').join('') || '';
-        try { const out = JSON.parse(txt); goodModel = model; try { localStorage.setItem('daftari.goodModel', model); } catch { } return out; } catch { last = 'رد غير مفهوم من Gemini'; break; }
-      }
-      const msg = j.error?.message || 'HTTP ' + status;
-      last = `${model}: ${msg}`;
-      if (status === 400 && thinking && /thinking/i.test(msg)) { thinking = null; attempt--; continue; } // model doesn't accept the thinking setting: same model without it
-      const quotaZero = /limit: 0|quota/i.test(msg) && !/retry in [0-9]/i.test(msg);
-      if (status === 503 && attempt === 0) { await new Promise(r => setTimeout(r, 2500)); continue; }
-      if (status === 429 && !quotaZero && attempt === 0) { await new Promise(r => setTimeout(r, 3000)); continue; }
-      if (status === 400 && /API key/i.test(msg)) throw new Error(msg);
-      if (status === 0) throw new Error(msg);
-      if (goodModel === model) { goodModel = null; try { localStorage.removeItem('daftari.goodModel'); } catch { } }
-      break; // try next model
-    }
-  }
-  throw new Error(last || 'Gemini ما رد');
+  const outer = new AbortController();
+  return new Promise((resolve, reject) => {
+    let next = 0, running = 0, done = false, last = '', hedgeT = null;
+    const names = new Set();
+    const status = () => onStatus && onStatus([...names].join(' + '));
+    const launch = () => {
+      if (done || next >= order.length) return false;
+      const model = order[next++]; running++; names.add(model); status();
+      runModel(model, base, parts, outer.signal).then(out => {
+        if (done) return;
+        done = true; clearTimeout(hedgeT); outer.abort();
+        goodModel = model; try { localStorage.setItem('daftari.goodModel', model); } catch { }
+        resolve(out);
+      }, e => {
+        running--; names.delete(model);
+        if (done || e.cancelled) return;
+        last = e.message;
+        if (e.fatal) { done = true; clearTimeout(hedgeT); outer.abort(); return reject(e); }
+        if (goodModel === model) { goodModel = null; try { localStorage.removeItem('daftari.goodModel'); } catch { } }
+        if (!launch() && running === 0) { done = true; clearTimeout(hedgeT); reject(new Error(last || 'Gemini ما رد')); }
+        else status();
+      });
+      return true;
+    };
+    launch();
+    hedgeT = setTimeout(() => { if (!done && running < 2) launch(); }, HEDGE);
+  });
 }
 
 // ---------------- lecture text ----------------
@@ -166,7 +200,7 @@ function busy(body, text) {
   const box = h('div', { class: 'st-busy' }, h('div', { class: 'spin' }), sec, h('div', {}, text));
   body.append(box);
   const t0 = Date.now();
-  const tm = setInterval(() => { if (!box.isConnected) return clearInterval(tm); const s = Math.round((Date.now() - t0) / 1000); sec.textContent = s >= 3 ? s + ' ثانية' + (s >= 40 ? ' — أحاول بنموذج ثاني لو ما رد' : '') : ''; }, 1000);
+  const tm = setInterval(() => { if (!box.isConnected) return clearInterval(tm); const s = Math.round((Date.now() - t0) / 1000); sec.textContent = s >= 3 ? s + ' ثانية' + (s >= 12 ? ' — أجرب نموذج ثاني معه، وأي واحد يرد أول نعتمده' : '') : ''; }, 1000);
 }
 function errBox(body, e, retry) {
   body.innerHTML = '';
