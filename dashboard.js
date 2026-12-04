@@ -30,23 +30,38 @@ function streak() {
 }
 
 // ---------- exams ----------
+// Exams default to 8 AM when no time was set (older exams had only a date)
+export const examTarget = ex => new Date(ex.date + 'T' + (ex.time || '08:00'));
+const ar = (n, one, two, few, many) => n === 1 ? one : n === 2 ? two : n <= 10 ? n + ' ' + few : n + ' ' + many;
+const calDays = t => Math.round((new Date(dayKey(t) + 'T12:00') - new Date(dayKey() + 'T12:00')) / DAY);
+// What's left until the exam: whole days, then hours on the last day, then minutes in the last hour
+export function timeLeft(ex) {
+  const ms = examTarget(ex) - Date.now();
+  if (ms <= 0) return { done: true, n: 0, unit: '', text: 'بدأ الاختبار' };
+  if (ms < 3600000) { const n = Math.max(1, Math.ceil(ms / 60000)); return { n, unit: n === 1 ? 'دقيقة' : n === 2 ? 'دقيقتين' : n <= 10 ? 'دقايق' : 'دقيقة', text: ar(n, 'دقيقة', 'دقيقتين', 'دقايق', 'دقيقة'), urgent: true }; }
+  if (ms < DAY) { const n = Math.ceil(ms / 3600000); return { n, unit: n === 1 ? 'ساعة' : n === 2 ? 'ساعتين' : n <= 10 ? 'ساعات' : 'ساعة', text: ar(n, 'ساعة', 'ساعتين', 'ساعات', 'ساعة'), urgent: true }; }
+  const n = Math.max(1, calDays(examTarget(ex)));
+  return { n, unit: n === 1 ? 'يوم' : n === 2 ? 'يومين' : n <= 10 ? 'أيام' : 'يوم', text: ar(n, 'يوم', 'يومين', 'أيام', 'يوم') };
+}
+export function upcomingExams() { return (D.lib.exams || []).filter(e => examTarget(e) - Date.now() > -3 * 3600000).sort((a, b) => examTarget(a) - examTarget(b)); }
 function scopeLectures(ex) {
   const all = Object.values(D.lib.nodes).filter(n => n.type === 'lecture');
   if (ex.tag) return all.filter(n => (n.tags || []).includes(ex.tag));
   if (ex.subject) return all.filter(n => { const s = subjectOf(n.id); return s && s.id === ex.subject; });
   return [];
 }
-async function editExam(ex) {
+export async function editExam(ex) {
   const tags = Object.values(D.lib.tags); const subjects = Object.values(D.lib.nodes).filter(n => n.type === 'subject');
   const r = await modal((box, close) => {
     const name = h('input', { class: 'field', placeholder: 'مثلاً: ميد الأناتومي', value: ex?.name || '', dir: 'auto' });
     const date = h('input', { class: 'field ltr', type: 'date', value: ex?.date || dayKey(Date.now() + 14 * DAY) });
+    const time = h('input', { class: 'field ltr', type: 'time', value: ex?.time || '08:00' });
     const scope = h('select', { class: 'field' });
     for (const t of tags) scope.append(h('option', { value: 'tag:' + t.id, selected: ex?.tag === t.id }, 'كل محاضرات تصنيف «' + t.name + '»'));
     for (const s of subjects) scope.append(h('option', { value: 'subj:' + s.id, selected: ex?.subject === s.id }, 'كل محاضرات مادة ' + s.name));
     const ok = h('button', { class: 'btn primary', type: 'button' }, 'حفظ');
-    ok.onclick = () => { if (!scope.value) return toast('سوِّ تصنيف أو مادة أول'); const [k, v] = scope.value.split(':'); close({ name: name.value.trim() || 'اختبار', date: date.value, tag: k === 'tag' ? v : null, subject: k === 'subj' ? v : null }); };
-    box.append(h('h3', {}, ex ? 'تعديل الاختبار' : 'اختبار جاي'), h('label', {}, 'الاسم', name), h('label', {}, 'التاريخ', date), h('label', {}, 'يشمل', scope),
+    ok.onclick = () => { if (!scope.value) return toast('سوِّ تصنيف أو مادة أول'); const [k, v] = scope.value.split(':'); close({ name: name.value.trim() || 'اختبار', date: date.value, time: time.value || '08:00', tag: k === 'tag' ? v : null, subject: k === 'subj' ? v : null }); };
+    box.append(h('h3', {}, ex ? 'تعديل الاختبار' : 'اختبار جاي'), h('label', {}, 'الاسم', name), h('div', { class: 'two' }, h('label', {}, 'التاريخ', date), h('label', {}, 'الساعة', time)), h('label', {}, 'يشمل', scope),
       h('div', { class: 'acts' }, ok, ex ? h('button', { class: 'btn ghost', type: 'button', style: { color: 'var(--danger)' }, onclick: async () => { close({ del: true }); } }, 'حذف') : null, h('button', { class: 'btn ghost', type: 'button', onclick: () => close(null) }, 'إلغاء')));
   });
   if (!r) return;
@@ -59,7 +74,8 @@ async function editExam(ex) {
 
 async function examCard(ex) {
   const lecs = scopeLectures(ex);
-  const days = Math.ceil((new Date(ex.date + 'T23:59:59') - Date.now()) / DAY);
+  const left = timeLeft(ex);
+  const days = left.done ? -1 : left.urgent ? 0 : left.n;
   const s = stats();
   const seen = lecs.filter(n => n.opened || s.rev[n.id]);
   let due = 0; const dueIds = [];
@@ -67,7 +83,7 @@ async function examCard(ex) {
   const quizAvg = (() => { const a = lecs.flatMap(l => s.quiz[l.id] || []); return a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null; })();
   const pct = lecs.length ? Math.round(seen.length / lecs.length * 100) : 0;
   const card = h('section', { class: 'dash-card exam' },
-    h('div', { class: 'ex-count' }, h('div', { class: 'n' }, days < 0 ? '—' : String(days)), h('div', { class: 's' }, days < 0 ? 'خلص' : days === 0 ? 'اليوم!' : 'يوم على ' + ex.name)),
+    h('div', { class: 'ex-count' + (left.urgent ? ' urgent' : '') }, h('div', { class: 'n' }, left.done ? '—' : String(left.n)), h('div', { class: 's' }, left.done ? 'بدأ الاختبار' : left.unit + ' على ' + ex.name)),
     h('div', { class: 'ex-body' },
       h('div', { class: 'ex-row' }, h('b', {}, 'جاهزيتك'), h('span', { class: 'muted' }, `${seen.length} من ${lecs.length} محاضرة راجعتها`), h('button', { class: 'linkbtn', type: 'button', onclick: () => editExam(ex) }, 'تعديل')),
       h('div', { class: 'bar' }, h('div', { style: { width: pct + '%' } })),
@@ -114,7 +130,7 @@ function statsCard() {
 export async function renderDashboard(container) {
   const wrap = h('div', { class: 'dash' });
   container.append(wrap);
-  const exams = (D.lib.exams || []).filter(e => new Date(e.date + 'T23:59:59') - Date.now() > -2 * DAY).sort((a, b) => a.date.localeCompare(b.date));
+  const exams = upcomingExams();
   const left = h('div', { class: 'dash-main' });
   wrap.append(left, statsCard());
   if (!exams.length) left.append(h('section', { class: 'dash-card add-exam' }, h('div', {}, h('b', {}, 'عندك اختبار جاي؟'), h('div', { class: 'muted' }, 'حط تاريخه، وأسويلك عدّاد وخطة يومية للمحاضرات اللي فيه.')), h('button', { class: 'btn primary', type: 'button', html: icon('plus', 16) + 'أضف اختبار', onclick: () => editExam(null) })));

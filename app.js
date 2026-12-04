@@ -2,7 +2,7 @@ import * as pdfjsLib from './vendor/pdf.min.mjs';
 import { h, icon, esc, menu, modal, prompt, confirmBox, toast, swatches, SUBJECT_COLORS, TAG_COLORS, contrastText } from './ui.js';
 import { openLecture } from './lecture.js';
 import { initStudy, openCards, openQuiz, testKey, loadCards, explainRegion, cardFromRegion, translateRegion, addCard, syncOcclusion, openSummary, openPapers } from './study.js';
-import { initDashboard, renderDashboard, trackActive, trackReview, trackQuiz } from './dashboard.js';
+import { initDashboard, renderDashboard, trackActive, trackReview, trackQuiz, editExam, timeLeft, upcomingExams } from './dashboard.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 export { pdfjsLib };
@@ -10,7 +10,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.5.2';
+export const APP_VERSION = '0.6.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -62,9 +62,10 @@ function descendants(n) { const out = [n]; for (const k of kids(n.id)) out.push(
 function applyTheme() { document.documentElement.dataset.theme = lib.settings.theme || 'night'; }
 
 // ---------------- navigation ----------------
+let animNext = true, justOpened = null; // entrance animation only when the user navigates, not on background re-renders
 async function go(next) {
   if (lectureCtl) { await lectureCtl.close(); lectureCtl = null; }
-  nav = next;
+  nav = next; animNext = true;
   $('#app').classList.remove('focus');
   render();
 }
@@ -100,6 +101,7 @@ function renderSidebar() {
     }
   }
   sb.append(tree);
+  justOpened = null;
 
   const foot = h('div', { class: 'side-foot' });
   foot.append(syncPill());
@@ -130,8 +132,8 @@ function treeNode(n) {
   const chev = h('span', { class: 'chev' + (open ? ' open' : ''), html: icon('chev', 16) });
   const lead = n.type === 'folder' ? h('span', { style: { color: '#E8C46A', display: 'flex' }, html: icon('folder', 16) }) : h('span', { class: 'dot', style: { background: n.color || '#9AA3AD' } });
   const r = h('button', { class: 'row' + (selected ? ' sel' : ''), type: 'button' }, chev, lead, h('span', { class: 'name', dir: 'auto' }, n.name), h('span', { class: 'count' }, countLectures(n) || ''));
-  chev.onclick = e => { e.stopPropagation(); lib.ui.expanded[n.id] = !open; saveLib(); renderSidebar(); };
-  r.onclick = () => { if (!lib.ui.expanded[n.id]) { lib.ui.expanded[n.id] = true; saveLib(); } go({ view: n.type, id: n.id }); };
+  chev.onclick = e => { e.stopPropagation(); lib.ui.expanded[n.id] = !open; if (!open) justOpened = n.id; saveLib(); renderSidebar(); };
+  r.onclick = () => { if (!lib.ui.expanded[n.id]) { lib.ui.expanded[n.id] = true; justOpened = n.id; saveLib(); } go({ view: n.type, id: n.id }); };
   r.oncontextmenu = e => { e.preventDefault(); (n.type === 'folder' ? folderMenu : subjectMenu)(n, e.clientX, e.clientY); };
   if (n.type === 'subject') {
     r.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); r.classList.add('dropping'); } });
@@ -141,7 +143,11 @@ function treeNode(n) {
   wrap.append(r);
   if (open) {
     const k = n.type === 'subject' ? lecturesOf(n.id) : kids(n.id);
-    if (k.length) wrap.append(h('div', { class: 'kids', role: 'group' }, ...k.map(treeNode)));
+    if (k.length) {
+      const g = h('div', { class: 'kids' + (justOpened === n.id ? ' enter' : ''), role: 'group' }, ...k.map(treeNode));
+      [...g.children].forEach((c, i) => c.style.setProperty('--i', Math.min(i, 10)));
+      wrap.append(g);
+    }
   }
   return wrap;
 }
@@ -452,12 +458,14 @@ function renderView() {
   const v = $('#view');
   v.innerHTML = '';
   v.scrollTop = 0;
+  const anim = animNext; animNext = false;
   if (nav.view === 'lecture' && node(nav.id)) return viewLecture(v);
-  if (nav.view === 'subject' && node(nav.id)) return viewSubject(v, node(nav.id));
-  if (nav.view === 'folder' && node(nav.id)) return viewFolder(v, node(nav.id));
-  if (nav.view === 'tag' && lib.tags[nav.id]) return viewTag(v, lib.tags[nav.id]);
-  if (nav.view === 'settings') return viewSettings(v);
-  return viewHome(v);
+  if (nav.view === 'subject' && node(nav.id)) viewSubject(v, node(nav.id));
+  else if (nav.view === 'folder' && node(nav.id)) viewFolder(v, node(nav.id));
+  else if (nav.view === 'tag' && lib.tags[nav.id]) viewTag(v, lib.tags[nav.id]);
+  else if (nav.view === 'settings') viewSettings(v);
+  else viewHome(v);
+  if (anim) v.querySelector('.page')?.classList.add('anim');
 }
 function crumbs(n) {
   const c = h('div', { class: 'crumbs' });
@@ -466,7 +474,7 @@ function crumbs(n) {
 }
 function viewHome(v) {
   const p = h('div', { class: 'page' });
-  p.append(h('div', { class: 'head' }, h('h1', { class: 'title' }, 'هلا' + (account?.name ? ' ' + account.name.split(' ')[0] : '')), h('span', { class: 'badge ltr', title: 'رقم التحديث' }, 'v' + APP_VERSION)));
+  p.append(h('div', { class: 'head' }, h('div', { class: 'greet' }, h('h1', { class: 'title' }, 'هلا' + (account?.name ? ' ' + account.name.split(' ')[0] : '')), countdownLine()), h('span', { class: 'badge ltr', title: 'رقم التحديث' }, 'v' + APP_VERSION)));
   const roots = kids(null);
   if (!roots.length) {
     p.append(h('div', { class: 'empty' }, h('div', { style: { fontSize: '18px', fontWeight: 700, color: 'var(--text)' } }, 'نبدأ؟'),
@@ -477,16 +485,33 @@ function viewHome(v) {
   } else {
     const dashBox = h('div'); p.append(dashBox); renderDashboard(dashBox);
     p.append(h('div', { style: { fontWeight: 700, fontSize: '16px', marginTop: '6px' } }, 'مكتبتك'));
-    p.append(h('div', { class: 'tiles' }, ...roots.map(tile)));
+    p.append(h('div', { class: 'tiles' }, ...roots.map((n, i) => tile(n, i))));
     const recent = Object.values(lib.nodes).filter(n => n.type === 'lecture' && n.opened).sort((a, b) => b.opened - a.opened).slice(0, 8);
     if (recent.length) { p.append(h('div', { style: { fontWeight: 700, fontSize: '16px', marginTop: '10px' } }, 'آخر المحاضرات اللي فتحتها')); p.append(lectureGrid(recent, null)); }
   }
   v.append(p);
 }
-function tile(n) {
+// "باقي ٥ أيام على ميد الأناتومي" under the greeting; hours on the last day; live-updates every 30s
+function countdownLine() {
+  const line = h('div', { class: 'countdown' });
+  const draw = () => {
+    const ex = upcomingExams()[0];
+    line.innerHTML = '';
+    if (!ex) { line.append(h('span', {}, 'باقي على موعد الاختبار: '), h('button', { type: 'button', class: 'cd-add', html: icon('plus', 14) + 'أضف موعد', onclick: () => editExam(null) })); return; }
+    const t = timeLeft(ex);
+    line.classList.toggle('urgent', !!t.urgent);
+    if (t.done) line.append(h('span', {}, 'بالتوفيق في ', h('b', { dir: 'auto' }, ex.name), ' 🤍'));
+    else line.append(h('span', { html: icon('clock', 15) }), h('span', {}, 'باقي ', h('b', {}, t.text), ' على ', h('b', { dir: 'auto' }, ex.name)));
+  };
+  draw();
+  const timer = setInterval(() => { if (!line.isConnected) return clearInterval(timer); draw(); }, 30000);
+  return line;
+}
+function tile(n, i = 0) {
   const lead = n.type === 'folder' ? h('span', { style: { color: '#E8C46A', display: 'flex' }, html: icon('folder', 22) }) : h('span', { class: 'dot', style: { background: n.color, width: '16px', height: '16px', borderRadius: '5px' } });
   const t = h('button', { class: 'tile', type: 'button' }, lead, h('span', { class: 'n', dir: 'auto' }, n.name), h('span', { style: { color: 'var(--muted)', fontSize: '12px' } }, countLectures(n) + ' محاضرة'));
-  t.onclick = () => { lib.ui.expanded[n.id] = true; go({ view: n.type, id: n.id }); };
+  t.style.setProperty('--i', i);
+  t.onclick = () => { if (!lib.ui.expanded[n.id]) justOpened = n.id; lib.ui.expanded[n.id] = true; go({ view: n.type, id: n.id }); };
   t.oncontextmenu = e => { e.preventDefault(); (n.type === 'folder' ? folderMenu : subjectMenu)(n, e.clientX, e.clientY); };
   return t;
 }
@@ -496,34 +521,53 @@ function viewFolder(v, f) {
     h('div', { style: { display: 'flex', gap: '8px' } }, h('button', { class: 'btn', type: 'button', onclick: () => newFolder(f.id), html: icon('folder', 16) + 'مجلد داخله' }), h('button', { class: 'btn primary', type: 'button', onclick: () => newSubject(f.id), html: icon('plus', 16) + 'مادة' }))));
   const k = kids(f.id);
   if (!k.length) p.append(h('div', { class: 'empty' }, 'المجلد فاضي. أضف مواد أو مجلدات داخله.'));
-  else p.append(h('div', { class: 'tiles' }, ...k.map(tile)));
+  else p.append(h('div', { class: 'tiles' }, ...k.map((n, i) => tile(n, i))));
   v.append(p);
 }
 function tagStyle(t) { return { background: t.color, color: contrastText(t.color) }; }
+// "12 سلايد" — or just the kind when the page count isn't known yet (no more "? سلايد")
+function sizeLabel(n) { const blank = n.kind === 'blank'; return n.pages ? n.pages + (blank ? ' صفحة ملاحظات' : ' سلايد') : (blank ? 'صفحة ملاحظات' : 'محاضرة PDF'); }
+function clickable(el, fn) { el.onclick = fn; el.onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); fn(); } }; }
+// The AI study tools, visible right on every lecture instead of hidden in the right-click menu
+function aiButtons(n) {
+  const b = (ic, label, fn) => h('button', { class: 'ai-btn', type: 'button', title: label + ' بالذكاء الاصطناعي', html: icon(ic, 15) + label, onclick: e => { e.stopPropagation(); fn(); } });
+  return h('div', { class: 'ai-row' }, b('cards', 'بطاقات', () => openCards([n.id], n.name)), b('quiz', 'كويز', () => openQuiz([n.id], n.name)));
+}
+function studyBar(title, ids, label) {
+  const n = ids.length;
+  return h('div', { class: 'studybar' },
+    h('span', { class: 'sb-ic', html: icon('spark', 20) }),
+    h('div', { class: 'sb-t' }, h('b', {}, title), h('span', {}, `يطلع لك من ${n === 1 ? 'محاضرتها' : 'كل محاضراتها'} بطاقات مراجعة وأسئلة، وتراجعها بالمراجعة المتباعدة.`)),
+    h('button', { class: 'btn primary', type: 'button', html: icon('cards', 16) + 'بطاقات المراجعة', onclick: () => openCards(ids, `بطاقات ${label}`) }),
+    h('button', { class: 'btn', type: 'button', html: icon('quiz', 16) + 'كويز شامل', onclick: () => openQuiz(ids, `كويز ${label}`) }));
+}
 function lectureGrid(list, activeTag) {
   const view = lib.settings.subjectView;
   if (view === 'list') {
-    return h('div', { class: 'list' }, ...list.map(n => {
+    return h('div', { class: 'list' }, ...list.map((n, i) => {
       const tags = (n.tags || []).map(id => lib.tags[id]).filter(Boolean);
-      const r = h('button', { class: 'lrow' + (activeTag && !tags.some(t => t.id === activeTag) ? ' dim' : ''), type: 'button' },
+      const r = h('div', { class: 'lrow' + (activeTag && !tags.some(t => t.id === activeTag) ? ' dim' : ''), role: 'button', tabindex: '0' },
         h('span', { style: { color: '#9CC8FF', display: 'flex' }, html: icon('file') }), h('span', { class: 'n ltr', dir: 'auto', style: { textAlign: 'right' } }, n.name),
-        ...tags.map(t => h('span', { class: 'tagpill', style: tagStyle(t) }, t.name)), h('span', { class: 's' }, (n.pages || '?') + ' سلايد'));
-      r.onclick = () => go({ view: 'lecture', id: n.id });
+        ...tags.map(t => h('span', { class: 'tagpill', style: tagStyle(t) }, t.name)), h('span', { class: 's' }, sizeLabel(n)), aiButtons(n));
+      r.style.setProperty('--i', i);
+      clickable(r, () => go({ view: 'lecture', id: n.id }));
       r.oncontextmenu = e => { e.preventDefault(); lectureMenu(n, e.clientX, e.clientY); };
       return r;
     }));
   }
-  return h('div', { class: 'grid' }, ...list.map(n => {
+  return h('div', { class: 'grid' }, ...list.map((n, i) => {
     const tags = (n.tags || []).map(id => lib.tags[id]).filter(Boolean);
     const first = tags[0];
     const img = n.kind === 'blank' ? h('div', { class: 'paper-thumb', html: icon('pen', 28) }) : h('img', { alt: '' });
     if (n.kind !== 'blank') thumbInto(img, n.id);
     const dim = activeTag && !tags.some(t => t.id === activeTag);
-    const c = h('button', { class: 'card' + (dim ? ' dim' : ''), type: 'button', style: !dim && activeTag ? { borderColor: lib.tags[activeTag].color } : {} },
+    const c = h('div', { class: 'card' + (dim ? ' dim' : ''), role: 'button', tabindex: '0', style: !dim && activeTag ? { borderColor: lib.tags[activeTag].color } : {} },
       h('div', { class: 'band', style: { background: first ? first.color : 'var(--border)' } }),
       h('div', { class: 'thumb' }, img, first ? h('span', { class: 'tagpill', style: tagStyle(first) }, first.name) : null),
-      h('div', { class: 'meta' }, h('span', { class: 'n ltr', dir: 'auto', style: { textAlign: 'right' } }, n.name), h('span', { class: 's' }, (n.pages || '?') + (n.kind === 'blank' ? ' صفحة ملاحظات' : ' سلايد') + (tags.length > 1 ? ' · ' + tags.slice(1).map(t => t.name).join('، ') : ''))));
-    c.onclick = () => go({ view: 'lecture', id: n.id });
+      h('div', { class: 'meta' }, h('span', { class: 'n ltr', dir: 'auto', style: { textAlign: 'right' } }, n.name), h('span', { class: 's' }, sizeLabel(n) + (tags.length > 1 ? ' · ' + tags.slice(1).map(t => t.name).join('، ') : ''))),
+      aiButtons(n));
+    c.style.setProperty('--i', i);
+    clickable(c, () => go({ view: 'lecture', id: n.id }));
     c.oncontextmenu = e => { e.preventDefault(); lectureMenu(n, e.clientX, e.clientY); };
     return c;
   }));
@@ -567,6 +611,7 @@ function viewSubject(v, s) {
   } else {
     p.append(tagChips(list, active, t => { nav.tag = t; renderView(); }));
     if (active) p.append(actionBar(lib.tags[active], list.filter(n => (n.tags || []).includes(active))));
+    else p.append(studyBar('ذاكر ' + s.name + ' بالذكاء الاصطناعي', list.map(n => n.id), s.name));
     p.append(lectureGrid(list, active));
   }
   v.append(p);
@@ -710,8 +755,33 @@ function showLogin(status) {
     const ok = await doLogin();
     btn.disabled = false; btn.lastChild.textContent = 'تسجيل الدخول بقوقل';
   };
-  const skip = h('button', { class: 'linkbtn', type: 'button', onclick: () => { localStorage.setItem('daftari.offline', '1'); L.classList.add('hidden'); } }, 'استخدمه بدون حساب الحين');
-  L.append(h('div', { class: 'login-card' }, h('div', { class: 'logo', html: icon('book') }), h('h1', {}, 'دفتري'), h('p', {}, 'محاضراتك وملاحظاتك في مكان واحد، ومتزامنة بين أجهزتك.'), btn, note, skip));
+  const skip = h('button', { class: 'linkbtn', type: 'button', onclick: () => { localStorage.setItem('daftari.offline', '1'); L.classList.add('hidden'); } }, 'جرّبه بدون حساب');
+  const feat = (ic, t, d) => h('li', {}, h('span', { class: 'f-ic', html: icon(ic, 18) }), h('div', {}, h('b', {}, t), h('span', {}, d)));
+  const hero = h('div', { class: 'login-hero' },
+    h('div', { class: 'login-brand' }, h('div', { class: 'logo', html: icon('book') }), h('span', {}, 'دفتري')),
+    h('h1', {}, 'حوّل سلايدات المحاضرة', h('br'), h('span', { class: 'hl' }, 'لمذاكرة فعلية')),
+    h('p', { class: 'lead' }, 'افتح المحاضرة واكتب عليها، وبضغطة زر يطلع لك منها بطاقات مراجعة وكويز.'),
+    h('ul', { class: 'feats' },
+      feat('pen', 'اكتب فوق السلايد', 'قلم، هايلايت، نص وأشكال، وملاحظات جنب كل سلايد.'),
+      feat('spark', 'بطاقات وكويز بالذكاء الاصطناعي', 'من محاضرتك نفسها، مع مراجعة متباعدة تذكّرك وش تراجع.'),
+      feat('clock', 'عدّاد وخطة لاختبارك', 'حط موعد الاختبار، ويرتب لك وش تذاكر كل يوم.'),
+      feat('sync', 'على كل أجهزتك', 'يتزامن مع قوقل درايف حقك، ويشتغل حتى بدون نت.')),
+    h('div', { class: 'login-acts' }, btn, note, skip));
+  // A small live-looking preview of the app instead of an empty card
+  const preview = h('div', { class: 'login-preview', 'aria-hidden': 'true', html: `
+    <div class="pv-win">
+      <div class="pv-bar"><i></i><i></i><i></i><span class="ltr">Cardiac cycle · 7/24</span></div>
+      <div class="pv-slide ltr">
+        <div class="pv-h">Phases of the cardiac cycle</div>
+        <div class="pv-l" style="width:78%"></div><div class="pv-l" style="width:64%"></div>
+        <div class="pv-l hl" style="width:70%"></div><div class="pv-l" style="width:52%"></div>
+        <svg class="pv-ink" viewBox="0 0 220 60"><path d="M6 40 C40 10, 70 52, 110 30 S180 14, 214 34"/></svg>
+        <div class="pv-note" dir="rtl">الصمامات كلها مقفلة هنا ✍️</div>
+      </div>
+    </div>
+    <div class="pv-card ltr"><span class="pv-k" dir="rtl">بطاقة · من محاضرتك</span><b>Isovolumetric contraction: what happens to the valves?</b><span class="pv-flip" dir="rtl">اضغط تشوف الجواب</span></div>
+    <div class="pv-quiz" dir="rtl"><span>كويز</span><b>٨ / ١٠</b><div class="pv-meter"><i style="width:80%"></i></div></div>` });
+  L.append(h('div', { class: 'login-wrap' }, hero, preview));
   L.classList.remove('hidden');
 }
 
