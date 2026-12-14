@@ -194,7 +194,13 @@ export async function openLecture(container, ctx) {
     strip.innerHTML = '';
     const add = (...xs) => strip.append(...xs.flat());
     if (tool === 'pen') add(h('span', { class: 'lbl' }, 'لون القلم'), colorRow('pen'), sep(), thickRow('pen'), sep(), toggle('pen', 'smooth', 'تنعيم الخط'));
-    else if (tool === 'highlight') add(h('span', { class: 'lbl' }, 'لون التحديد'), colorRow('highlight'), sep(), thickRow('highlight'), sep(), toggle('highlight', 'straight', 'خط مستقيم تلقائي'));
+    else if (tool === 'highlight') {
+      const tm = prefs.highlight.mode === 'text' && !blank;
+      const modeBtns = blank ? [] : [h('span', { class: 'lbl' }, 'الطريقة'),
+        h('button', { type: 'button', class: 'mini' + (!tm ? ' on' : ''), onclick: () => setPref('highlight', 'mode', 'free') }, 'حر'),
+        h('button', { type: 'button', class: 'mini' + (tm ? ' on' : ''), title: 'يمشي على الكلام نفسه مثل تحديد المتصفح', onclick: () => setPref('highlight', 'mode', 'text') }, 'على النص فقط'), sep()];
+      add(modeBtns, h('span', { class: 'lbl' }, 'لون التحديد'), colorRow('highlight'), tm ? [] : [sep(), thickRow('highlight'), sep(), toggle('highlight', 'straight', 'خط مستقيم تلقائي')]);
+    }
     else if (tool === 'text') {
       const t = prefs.text; const sel = selItem(); const it = sel && sel.t === 'text' ? sel : null;
       const size = it ? it.s : t.size;
@@ -687,6 +693,7 @@ export async function openLecture(container, ctx) {
         return;
       }
       if (editing) endEdit();
+      if (tool === 'highlight' && prefs.highlight.mode === 'text' && !blank && !(textItems.has(i) && !textItems.get(i).length)) return drawTextHl(i, e, p);
       if (tool === 'pen' || tool === 'highlight') return drawStroke(i, e, p);
       if (tool === 'shapes') return drawShape(i, e, p);
       if (tool === 'eraser') return erase(i, e, p);
@@ -741,6 +748,71 @@ export async function openLecture(container, ctx) {
       if (fin.length === 1) fin = [fin[0], [fin[0][0] + 0.1, fin[0][1] + 0.1]];
       pushUndo(i);
       pageData(i).items.push(stamp(hl ? { t: 'hl', id: uid(), pts: fin, c: pr.color, w: pr.size } : { t: 'pen', id: uid(), pts: fin, c: pr.color, w: pr.size, sm: !!pr.smooth }));
+      renderPage(i); scheduleSave();
+    });
+  }
+  // highlighter that snaps to the PDF text, like selecting text in a browser
+  function textLines(items) {
+    const ls = [];
+    for (const t of [...items].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2))) {
+      const cy = t.y + t.h / 2;
+      const l = ls.find(l => Math.abs(l.cy - cy) < Math.min(l.h, t.h) * 0.5);
+      if (l) { l.items.push(t); l.y0 = Math.min(l.y0, t.y); l.y1 = Math.max(l.y1, t.y + t.h); l.cy = (l.y0 + l.y1) / 2; l.h = l.y1 - l.y0; }
+      else ls.push({ items: [t], y0: t.y, y1: t.y + t.h, cy, h: t.h });
+    }
+    for (const l of ls) {
+      l.items.sort((a, b) => a.x - b.x);
+      l.x0 = Math.min(...l.items.map(t => t.x)); l.x1 = Math.max(...l.items.map(t => t.x + t.w));
+      l.rtl = /[\u0600-\u06FF]/.test(l.items.map(t => t.str).join(''));
+    }
+    return ls.sort((a, b) => a.cy - b.cy);
+  }
+  function snapX(l, x) {
+    // snap to the nearest character boundary inside the line
+    let best = x < l.x0 ? l.x0 : l.x1, bd = 1e9;
+    for (const t of l.items) {
+      const n = Math.max(1, t.str.length), cw = t.w / n;
+      for (let k = 0; k <= n; k++) { const bx = t.x + k * cw, d = Math.abs(bx - x); if (d < bd) { bd = d; best = bx; } }
+    }
+    return Math.min(l.x1, Math.max(l.x0, best));
+  }
+  function lineAt(ls, y) {
+    let best = 0, bd = 1e9;
+    ls.forEach((l, k) => { const d = y < l.y0 ? l.y0 - y : y > l.y1 ? y - l.y1 : 0; if (d < bd) { bd = d; best = k; } });
+    return best;
+  }
+  function drawTextHl(i, e, p0) {
+    e.preventDefault();
+    const pr = prefs.highlight, g = geo(i);
+    const grp = document.createElementNS(NS, 'g');
+    boards[i].svg.append(grp);
+    let ls = null, cur = p0, segs = [];
+    const compute = () => {
+      if (!ls || !ls.length) { segs = []; return; }
+      const a = [p0[0] - g.G, p0[1] - g.M], b = [cur[0] - g.G, cur[1] - g.M];
+      let la = lineAt(ls, a[1]), lb = lineAt(ls, b[1]);
+      let A = a, B = b;
+      if (lb < la || (lb === la && (ls[la].rtl ? b[0] > a[0] : b[0] < a[0]))) { [la, lb] = [lb, la]; [A, B] = [B, A]; }
+      segs = [];
+      for (let k = la; k <= lb; k++) {
+        const l = ls[k];
+        // reading start/end of this line depend on direction
+        const start = l.rtl ? l.x1 : l.x0, end = l.rtl ? l.x0 : l.x1;
+        const s0 = k === la ? snapX(l, A[0]) : start, s1 = k === lb ? snapX(l, B[0]) : end;
+        const x0 = Math.min(s0, s1), x1 = Math.max(s0, s1);
+        if (x1 - x0 > 0.5) segs.push({ x0: x0 + g.G, x1: x1 + g.G, y: l.cy + g.M, h: l.h });
+      }
+    };
+    const paint = () => {
+      grp.innerHTML = '';
+      for (const sg of segs) { const r = document.createElementNS(NS, 'rect'); r.setAttribute('x', sg.x0); r.setAttribute('y', sg.y - sg.h / 2); r.setAttribute('width', sg.x1 - sg.x0); r.setAttribute('height', sg.h); r.setAttribute('fill', pr.color); r.setAttribute('fill-opacity', '0.5'); r.setAttribute('class', 'hl'); grp.append(r); }
+    };
+    pageTextItems(i).then(items => { ls = textLines(items); if (!ls.length) toastL('ما فيه كلام قابل للتحديد في هذا السلايد، استخدم الطريقة الحرة'); compute(); paint(); });
+    capture(e, ev => { cur = boardPt(i, ev); compute(); paint(); }, () => {
+      grp.remove();
+      if (!segs.length) return;
+      pushUndo(i);
+      for (const sg of segs) pageData(i).items.push(stamp({ t: 'hl', id: uid(), pts: [[r1(sg.x0), r1(sg.y)], [r1(sg.x1), r1(sg.y)]], c: pr.color, w: r1(sg.h) }));
       renderPage(i); scheduleSave();
     });
   }
