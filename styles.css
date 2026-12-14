@@ -447,3 +447,22 @@ mark { background: #FFE27A; color: #1B1B1B; border-radius: 3px; padding: 0 2px; 
   .spin { animation-duration: .9s !important; animation-iteration-count: infinite !important; }
   .pv-ink { stroke-dashoffset: 0; }
 }
+/* narrow (split screen) + focus mode */
+.focus-exit { display: none; position: absolute; top: 10px; left: 12px; z-index: 30; width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--border2); background: var(--panel2); color: var(--soft); align-items: center; justify-content: center; box-shadow: var(--shadow); }
+.focus-exit:hover { background: var(--hover); }
+.lecv.focusm .lec-head { display: none; }
+.lecv.focusm .focus-exit { display: flex; }
+.lecv.focusm .tools-wrap { padding-top: 8px; padding-left: 60px; }
+.strip:empty { display: none; }
+.lecv.narrow .lb { display: none; }
+.lecv.narrow .lec-head { flex-wrap: nowrap; gap: 6px; padding: 6px 10px; }
+.lecv.narrow .lec-head .t { min-width: 0; font-size: 14px; }
+.lecv.narrow .lec-head .saved span:last-child { display: none; }
+.lecv.narrow .lec-head .btn { padding: 0 9px; gap: 0; }
+.lecv.narrow .study-btns { gap: 4px; }
+.lecv.narrow .tools-wrap { padding: 6px 8px 4px; gap: 6px; }
+.lecv.narrow .toolbar { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding: 4px; scrollbar-width: none; }
+.lecv.narrow .tool > button { padding: 0 9px; height: 36px; }
+.lecv.narrow .tool > button.more { width: 20px; }
+.lecv.narrow .strip { min-height: 38px; padding: 4px 10px; gap: 8px; }
+.lecv.narrow .pages { padding: 8px 8px 80px; gap: 16px; }

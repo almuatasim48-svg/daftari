@@ -37,6 +37,7 @@ export async function openLecture(container, ctx) {
   const blank = node.kind === 'blank';
   if (blank && (tool === 'smart' || tool === 'occ')) tool = 'pen';
   const sideNotes = st.notesMode !== 'onslide' && !blank;
+  let narrow = false;
   const renders = new Map();
 
   container.innerHTML = '';
@@ -47,14 +48,16 @@ export async function openLecture(container, ctx) {
   const saved = h('div', { class: 'saved' }, h('span', { class: 'dot round', style: { width: '7px', height: '7px', background: '#3FBF7F' } }), h('span', {}, 'محفوظ'));
   const focusBtn = h('button', { class: 'icon-btn', type: 'button', title: 'وضع التركيز', 'aria-label': 'وضع التركيز', html: icon('focus') });
   let focusOn = false;
-  focusBtn.onclick = () => { focusOn = !focusOn; ctx.setFocus(focusOn); focusBtn.classList.toggle('on', focusOn); setTimeout(relayout, 30); };
+  const setFocusMode = on => { focusOn = on; ctx.setFocus(on); root.classList.toggle('focusm', on); focusBtn.classList.toggle('on', on); setTimeout(relayout, 30); };
+  focusBtn.onclick = () => setFocusMode(!focusOn);
+  const focusExit = h('button', { class: 'focus-exit', type: 'button', title: 'اطلع من وضع التركيز (F)', 'aria-label': 'اطلع من وضع التركيز', html: '<svg class="i" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>', onclick: () => setFocusMode(false) });
   const moreBtn = h('button', { class: 'icon-btn', type: 'button', title: 'خيارات المحاضرة', 'aria-label': 'خيارات المحاضرة', html: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>' });
   moreBtn.onclick = () => { const r = moreBtn.getBoundingClientRect(); ctx.contextMenu(r.right, r.bottom + 6); };
   const title = h('div', { class: 't' });
   for (const t of ctx.tags) title.append(h('span', { class: 'tagpill', style: { background: t.color, color: '#1B1B1B' } }, t.name));
   title.append(h('span', { class: 'ltr', dir: 'auto' }, node.name));
   root.append(h('div', { class: 'lec-head' },
-    h('button', { class: 'btn ghost', type: 'button', style: { height: '36px', padding: '0 10px' }, html: icon('back', 16) + `<span class="ltr">${esc(ctx.subject?.name || 'رجوع')}</span>`, onclick: () => ctx.back() }),
+    h('button', { class: 'btn ghost', type: 'button', style: { height: '36px', padding: '0 10px' }, html: icon('back', 16) + `<span class="ltr lb">${esc(ctx.subject?.name || 'رجوع')}</span>`, onclick: () => ctx.back() }),
     title, saved, moreBtn, focusBtn));
   const head = root.querySelector('.lec-head');
   // night slides
@@ -102,7 +105,7 @@ export async function openLecture(container, ctx) {
   const pomoBtn = h('button', { class: 'btn ghost pomo', type: 'button', title: 'مؤقت بومودورو: ٢٥ دقيقة تركيز و٥ راحة' });
   const P = window.__pomo ||= { end: 0, phase: 'idle', round: 0 };
   const drawPomo = () => {
-    if (P.phase === 'idle') { pomoBtn.innerHTML = '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>بومودورو'; pomoBtn.classList.remove('on'); return; }
+    if (P.phase === 'idle') { pomoBtn.innerHTML = '<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg><span class="lb">بومودورو</span>'; pomoBtn.classList.remove('on'); return; }
     const left = Math.max(0, P.end - Date.now()), m = Math.floor(left / 60000), s2 = Math.floor(left / 1000) % 60;
     pomoBtn.innerHTML = `<span class="ltr">${m}:${String(s2).padStart(2, '0')}</span> ${P.phase === 'focus' ? 'تركيز' : 'راحة'}`;
     pomoBtn.classList.add('on');
@@ -111,7 +114,7 @@ export async function openLecture(container, ctx) {
   pomoBtn.onclick = () => { if (P.phase === 'idle') { P.phase = 'focus'; P.end = Date.now() + 25 * 60000; } else { P.phase = 'idle'; } drawPomo(); };
   const pomoTimer = setInterval(drawPomo, 1000); drawPomo();
   function beep() { try { const a = new AudioContext(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; o.connect(g); g.connect(a.destination); g.gain.setValueAtTime(0.2, a.currentTime); g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 1.2); o.start(); o.stop(a.currentTime + 1.2); } catch { } }
-  const sumBtn = h('button', { class: 'btn', type: 'button', html: '<svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg>ملخص', onclick: () => ctx.openSummary() });
+  const sumBtn = h('button', { class: 'btn', type: 'button', html: '<svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span class="lb">ملخص</span>', onclick: () => ctx.openSummary() });
   head.querySelector('.saved').before(recLbl, recBtn, pomoBtn);
   const expBtn = h('button', { class: 'icon-btn', type: 'button', title: 'تصدير', 'aria-label': 'تصدير', html: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>', onclick: () => exportDialog() });
   moreBtn.before(nightBtn, expBtn);
@@ -126,12 +129,12 @@ export async function openLecture(container, ctx) {
   const toolbar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': 'أدوات الكتابة' });
   const strip = h('div', { class: 'strip' });
   const studyBtns = h('div', { class: 'study-btns' },
-    h('button', { class: 'btn', type: 'button', html: icon('cards', 16) + 'البطاقات', onclick: () => ctx.openCards() }),
-    h('button', { class: 'btn', type: 'button', html: icon('quiz', 16) + 'اختبار', onclick: () => ctx.openQuiz() }));
+    h('button', { class: 'btn', type: 'button', html: icon('cards', 16) + '<span class="lb">البطاقات</span>', onclick: () => ctx.openCards() }),
+    h('button', { class: 'btn', type: 'button', html: icon('quiz', 16) + '<span class="lb">اختبار</span>', onclick: () => ctx.openQuiz() }));
   if (!blank) studyBtns.prepend(sumBtn);
   toolsWrap.append(toolbar, strip);
   root.querySelector('.lec-head .saved').before(studyBtns);
-  root.append(toolsWrap);
+  root.append(toolsWrap, focusExit);
   const zoomLbl = h('span', { class: 'zoom' });
 
   function drawToolbar() {
@@ -140,7 +143,7 @@ export async function openLecture(container, ctx) {
       const wrap = h('div', { class: 'tool' + (tool === id ? ' on' : '') });
       const svgI = ic === 'smart' ? '<svg class="i" viewBox="0 0 24 24"><path d="M4 4h5M4 4v5M20 4h-5M20 4v5M4 20h5M4 20v-5M20 20h-5M20 20v-5"/><path d="M12 8l1.2 2.8L16 12l-2.8 1.2L12 16l-1.2-2.8L8 12l2.8-1.2z"/></svg>' : ic === 'occ' ? '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="6" y="9" width="7" height="3" rx="1" fill="currentColor"/><path d="M6 15h10"/></svg>' : icon(ic);
       if ((id === 'smart' || id === 'occ') && blank) continue;
-      const b = h('button', { type: 'button', title: `${label} (${key})`, html: svgI + label });
+      const b = h('button', { type: 'button', title: `${label} (${key})`, 'aria-label': label, html: svgI + `<span class="lb">${label}</span>` });
       b.onclick = () => setTool(id);
       wrap.append(b);
       if (MORE[id]) {
@@ -199,7 +202,7 @@ export async function openLecture(container, ctx) {
       add(h('span', { class: 'lbl' }, 'لون النص'), colorRow('text'), sep(), h('span', { class: 'lbl' }, 'الحجم'), sizeBtn,
         h('button', { type: 'button', class: 'mini' + ((it ? it.b : t.bold) ? ' on' : ''), 'aria-label': 'عريض', title: 'عريض (Ctrl+B)', style: { fontWeight: 800 }, onclick: () => setPref('text', 'bold', !(it ? it.b : t.bold)) }, 'B'),
         h('button', { type: 'button', class: 'mini' + ((it ? it.it : t.italic) ? ' on' : ''), 'aria-label': 'مائل', title: 'مائل', style: { fontStyle: 'italic' }, onclick: () => setPref('text', 'italic', !(it ? it.it : t.italic)) }, 'I'),
-        sep(), h('span', { class: 'lbl' }, 'اضغط أي مكان في الصفحة وابدأ اكتب'));
+        ...(narrow ? [] : [sep(), h('span', { class: 'lbl' }, 'اضغط أي مكان في الصفحة وابدأ اكتب')]));
     } else if (tool === 'shapes') {
       const k = SHAPES.find(s => s[0] === prefs.shapes.kind) || SHAPES[0];
       const shBtn = h('button', { type: 'button', class: 'mini on', title: 'الشكل', html: icon(k[0]) + k[1] + icon('down', 12) });
@@ -211,15 +214,14 @@ export async function openLecture(container, ctx) {
         h('button', { type: 'button', class: 'mini' + (m === 'whole' ? ' on' : ''), onclick: () => setPref('eraser', 'mode', 'whole') }, 'تمسح الشي كامل'),
         h('button', { type: 'button', class: 'mini' + (m === 'part' ? ' on' : ''), onclick: () => setPref('eraser', 'mode', 'part') }, 'تمسح جزء من الخط'));
     } else if (tool === 'smart') {
-      add(h('span', { class: 'lbl' }, 'اسحب مربع على أي جزء من السلايد (كلام أو صورة)، واختر: اشرح لي، أو سوِّ منه بطاقة، أو ترجم'));
+      if (!narrow) add(h('span', { class: 'lbl' }, 'اسحب مربع على أي جزء من السلايد (كلام أو صورة)، واختر: اشرح لي، أو سوِّ منه بطاقة، أو ترجم'));
     } else if (tool === 'occ') {
       const hideAll = st.occHideAll !== false;
       const cnt = Object.values(data.pages).reduce((n, pg) => n + ((pg.occ || []).length), 0);
-      add(h('span', { class: 'lbl' }, 'ارسم مربعات على الأسماء اللي تبي تحفظها، واضغط على مربع عشان تحذفه'),
-        sep(), h('button', { type: 'button', class: 'mini', onclick: autoCover }, 'تغطية تلقائية للكلام (السلايد الظاهر)'),
+      add(narrow ? [] : [h('span', { class: 'lbl' }, 'ارسم مربعات على الأسماء اللي تبي تحفظها، واضغط على مربع عشان تحذفه'), sep()], h('button', { type: 'button', class: 'mini', onclick: autoCover }, 'تغطية تلقائية للكلام (السلايد الظاهر)'),
         h('label', { class: 'tog' }, Object.assign(h('input', { type: 'checkbox', checked: hideAll }), { onchange: e => { st.occHideAll = e.target.checked; persist(); } }), 'أخفِ الكل وأسأل عن واحد'),
         sep(), h('button', { type: 'button', class: 'mini on', style: { fontWeight: 700 }, onclick: saveOcc }, `حفظ كبطاقات (${cnt})`));
-    } else add(h('span', { class: 'lbl' }, 'اضغط على أي شي عشان تحركه، Delete تحذفه، ودبل كليك على النص تعدّله'));
+    } else if (!narrow) add(h('span', { class: 'lbl' }, 'اضغط على أي شي عشان تحركه، Delete تحذفه، ودبل كليك على النص تعدّله'));
     const si = selItem();
     if (tool === 'select' && si && si.at) strip.append(sep(), h('button', { type: 'button', class: 'mini on', onclick: () => playAt(si.at) }, 'شغّل الصوت من هنا'));
   }
@@ -307,6 +309,17 @@ export async function openLecture(container, ctx) {
   }
   pagesEl.innerHTML = '';
 
+  // on-slide notes mode: hide the empty writing gutter on the left (unless there's ink in it)
+  const cropX = i => {
+    if (sideNotes || blank) return 0;
+    const { W } = sizes[i]; const G = Math.round(W * 0.42);
+    let minX = G;
+    for (const it of (data.pages[i]?.items || [])) {
+      if (it.pts) for (const p of it.pts) minX = Math.min(minX, p[0] - (it.w || 4));
+      else if (it.x != null) minX = Math.min(minX, it.x + Math.min(0, it.gw || 0));
+    }
+    return Math.max(0, Math.floor(minX) - 16);
+  };
   const geo = i => { const { W, H } = sizes[i]; const G = Math.round(W * (blank ? 0.12 : 0.42)), M = 24; return { W, H, G, M, BW: G + W + M, BH: H + 2 * M }; };
   const pageData = i => (data.pages[i] ||= { note: '', items: [] });
 
@@ -354,9 +367,9 @@ export async function openLecture(container, ctx) {
   }
 
   function computeFit() {
-    const avail = pagesEl.clientWidth - 48 - (sideNotes ? 18 + Math.min(460, Math.max(280, pagesEl.clientWidth * 0.28)) : 0);
+    const avail = pagesEl.clientWidth - (narrow ? 16 : 48) - (sideNotes ? 18 + Math.min(460, Math.max(280, pagesEl.clientWidth * 0.28)) : 0);
     const g0 = geo(0);
-    fit = Math.max(0.3, avail / g0.BW);
+    fit = Math.max(0.3, avail / (g0.BW - cropX(0)));
   }
   const S = () => fit * zoom;
   function relayout() {
@@ -365,6 +378,9 @@ export async function openLecture(container, ctx) {
     boards.forEach((b, i) => {
       const g = geo(i);
       b.el.style.width = g.BW * s + 'px'; b.el.style.height = g.BH * s + 'px';
+      const cx = cropX(i);
+      b.el.style.marginLeft = cx ? -cx * s + 'px' : '';
+      Object.assign(b.row.style, cx ? { width: (g.BW - cx) * s + 'px', overflow: 'hidden', direction: 'ltr', display: 'block', borderRadius: '14px', flex: 'none' } : { width: '', overflow: '', direction: '', display: '', borderRadius: '', flex: '' });
       Object.assign(b.slide.style, { left: g.G * s + 'px', top: g.M * s + 'px', width: g.W * s + 'px', height: g.H * s + 'px' });
       if (blank) b.slide.style.setProperty('--ls', (28 * s).toFixed(2) + 'px');
       if (b.note) b.note.style.maxHeight = 'none';
@@ -403,7 +419,11 @@ export async function openLecture(container, ctx) {
     relayout();
     pagesEl.scrollTop = top * ratio;
   }
-  const ro = new ResizeObserver(() => relayout());
+  const ro = new ResizeObserver(() => {
+    const nw = root.clientWidth < 1100;
+    if (nw !== narrow) { narrow = nw; root.classList.toggle('narrow', nw); drawStrip(); }
+    relayout();
+  });
   ro.observe(pagesEl);
   const onWheel = e => { if (e.ctrlKey) { e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08)); } };
   pagesEl.addEventListener('wheel', onWheel, { passive: false });
@@ -971,6 +991,7 @@ export async function openLecture(container, ctx) {
       pushUndo(selected.i); const i = selected.i; pageData(i).items = pageData(i).items.filter(x => x.id !== selected.id); selected = null; renderPage(i); scheduleSave(); drawStrip(); return;
     }
     if (e.key === 'Escape') { setSelected(null); return; }
+    if (e.key === 'f' || e.key === 'F' || e.key === 'ب') { e.preventDefault(); setFocusMode(!focusOn); return; }
     const map = { v: 'select', p: 'pen', h: 'highlight', t: 'text', s: 'shapes', e: 'eraser', a: 'smart', o: 'occ' };
     const k = e.code && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
     if (map[k]) { e.preventDefault(); setTool(map[k]); }
