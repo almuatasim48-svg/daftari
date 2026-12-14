@@ -56,12 +56,30 @@ async function markDeleted(rel) {
   await saveState(); schedule(3000);
 }
 // library.json is written whole: merge with what's on disk so a stale tab can never drop lectures
+// local snapshots of the library (never synced), so a bad overwrite can always be undone
+let lastBackup = 0, lastSet = null;
+const nodeSet = l => Object.keys(l?.nodes || {}).sort().join(',');
+async function snapshot(l) {
+  await putFile('backups/lib-' + Date.now() + '.json', JSON.stringify(l));
+  lastBackup = Date.now(); lastSet = nodeSet(l);
+  const keys = (await allKeys()).filter(k => k.startsWith('backups/lib-')).sort();
+  for (const k of keys.slice(0, Math.max(0, keys.length - 40))) await delFile(k);
+}
+async function backupLib(prev, next) {
+  try {
+    if (lastSet === null) { const k = (await allKeys()).filter(k => k.startsWith('backups/lib-')).sort().pop(); if (k) try { lastSet = nodeSet(JSON.parse(asText((await getFile(k)).data))); lastBackup = Number(k.slice(12, -5)); } catch { } }
+    // something is about to disappear: keep the version that still has it
+    if (prev?.nodes && Object.keys(prev.nodes).some(id => !next?.nodes?.[id])) { if (nodeSet(prev) !== lastSet) await snapshot(prev); return; }
+    // otherwise keep the latest layout every couple of minutes when it changed
+    if (next?.nodes && nodeSet(next) !== lastSet && Date.now() - lastBackup > 2 * 60000) await snapshot(next);
+  } catch { }
+}
 function mergeLibs(base, mine) {
   if (!base) return mine;
   const deleted = { ...(base.deleted || {}), ...(mine.deleted || {}) };
   const nodes = { ...(base.nodes || {}), ...(mine.nodes || {}) };
   const tags = { ...(base.tags || {}), ...(mine.tags || {}) };
-  for (const id of Object.keys(deleted)) { delete nodes[id]; delete tags[id]; }
+  for (const id of Object.keys(deleted)) { if (!(nodes[id]?.restored > deleted[id])) delete nodes[id]; delete tags[id]; }
   return { ...base, ...mine, nodes, tags, deleted };
 }
 
@@ -142,7 +160,7 @@ async function startSync() {
   await stateReady;
   if (state.account && profile?.email && state.account !== profile.email) { state.folderId = null; state.files = {}; state.deleted = []; }
   state.account = profile?.email || null;
-  for (const rel of await allKeys()) if (!rel.startsWith('thumbs/') && !state.files[rel] && !state.dirty.includes(rel)) state.dirty.push(rel);
+  for (const rel of await allKeys()) if (!(rel.startsWith('thumbs/') || rel.startsWith('backups/')) && !state.files[rel] && !state.dirty.includes(rel)) state.dirty.push(rel);
   await saveState();
   active = true;
   clearInterval(interval); interval = setInterval(() => runNow().catch(() => { }), 60000);
@@ -193,8 +211,9 @@ async function mergeLibrary(f) {
   const deleted = { ...(remote.deleted || {}), ...(local.deleted || {}) };
   const nodes = { ...(older.nodes || {}), ...(newer.nodes || {}) };
   const tags = { ...(older.tags || {}), ...(newer.tags || {}) };
-  for (const id of Object.keys(deleted)) { delete nodes[id]; delete tags[id]; }
+  for (const id of Object.keys(deleted)) { if (!(nodes[id]?.restored > deleted[id])) delete nodes[id]; delete tags[id]; }
   const merged = { ...older, ...newer, nodes, tags, deleted, settings: localEmpty ? remote.settings : newer.settings, ui: { expanded: { ...(older.ui?.expanded || {}), ...(newer.ui?.expanded || {}) } } };
+  await backupLib(local, merged);
   await putFile('library.json', JSON.stringify(merged));
   const key = l => JSON.stringify([Object.keys(l.nodes || {}).sort(), Object.keys(l.tags || {}).sort(), Object.keys(l.deleted || {}).sort()]);
   // anything the remote copy lacks (or local edits newer than it) has to go back up
@@ -221,7 +240,7 @@ async function cycle() {
   emit('status', { state: 'syncing' });
   await freshState();
   for (const rel of await allKeys()) {
-    if (rel.startsWith('thumbs/')) continue;
+    if ((rel.startsWith('thumbs/') || rel.startsWith('backups/'))) continue;
     const st = state.files[rel];
     if (!st) { if (!state.dirty.includes(rel) && !state.deleted.includes(rel)) state.dirty.push(rel); continue; }
     if (st.lm == null) { st.lm = (await getFile(rel))?.mtime || 0; continue; }
@@ -320,14 +339,22 @@ async function search(q) {
 }
 
 window.api = {
-  loadLibrary: async () => { const f = await getFile('library.json'); try { return f ? JSON.parse(asText(f.data)) : null; } catch { return null; } },
+  loadLibrary: async () => { const f = await getFile('library.json'); try { const l = f ? JSON.parse(asText(f.data)) : null; if (l) { lastBackup = 0; backupLib(null, l); } return l; } catch { return null; } },
   saveLibrary: async lib => {
     let disk = null; try { const f = await getFile('library.json'); disk = f ? JSON.parse(asText(f.data)) : null; } catch { }
     const merged = mergeLibs(disk, lib);
+    await backupLib(disk, merged);
     await putFile('library.json', JSON.stringify(merged)); markDirty('library.json');
     bc && bc.postMessage({ t: 'lib' });
     // tell the caller if the disk had lectures this tab didn't know about
     return Object.keys(merged.nodes || {}).length !== Object.keys(lib.nodes || {}).length ? merged : true;
+  },
+  listBackups: async () => {
+    const out = [];
+    for (const k of (await allKeys()).filter(k => k.startsWith('backups/lib-')).sort().reverse()) {
+      try { const l = JSON.parse(asText((await getFile(k)).data)); out.push({ rel: k, at: Number(k.slice(12, -5)), lib: l }); } catch { }
+    }
+    return out;
   },
   listKeys: async prefix => (await allKeys()).filter(k => k.startsWith(prefix)),
   loadLecture: async id => { const f = await getFile('lectures/' + id + '.json'); try { return f ? JSON.parse(asText(f.data)) : { pages: {} }; } catch { return { pages: {} }; } },

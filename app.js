@@ -10,7 +10,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.6.7';
+export const APP_VERSION = '0.6.8';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -692,6 +692,25 @@ function viewSettings(v) {
   const accSec = h('section', { class: 'set-sec' }, h('div', { class: 'h' }, 'الحساب والمزامنة'), acct, errLine,
     api.openData ? h('button', { class: 'linkbtn', type: 'button', style: { alignSelf: 'flex-start' }, onclick: () => api.openData() }, 'فتح مجلد ملفات البرنامج على الجهاز') : null);
   p.insertBefore(accSec, p.children[1]);
+  // backups
+  const bkBox = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', maxWidth: '640px' } }, h('div', { class: 'muted', style: { fontSize: '13px' } }, 'أدوّر…'));
+  p.append(h('section', { class: 'set-sec' }, h('div', {}, h('div', { class: 'h' }, 'نسخ احتياطية للمكتبة'), h('div', { class: 'd' }, 'يحفظ نسخة من ترتيب مكتبتك تلقائياً. إذا اختفت مادة أو محاضرة، اختر نسخة قبلها ورجّع الناقص — ما ينحذف شي من الموجود.')), bkBox));
+  api.listBackups && api.listBackups().then(list => {
+    bkBox.innerHTML = '';
+    const rows = [];
+    for (const b of list) {
+      const missing = Object.values(b.lib.nodes || {}).filter(n => !lib.nodes[n.id]);
+      if (!missing.length) continue;
+      rows.push(b);
+      const subj = missing.filter(n => n.type !== 'lecture').length, lec = missing.length - subj;
+      const when = new Date(b.at).toLocaleString('ar-SA-u-nu-latn', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      bkBox.append(h('div', { class: 'tagrow' }, h('span', { class: 'n' }, when),
+        h('span', { class: 'muted', style: { fontSize: '13px', flex: 1 } }, 'فيها ناقص: ' + [subj ? subj + ' مادة/مجلد' : '', lec ? lec + ' محاضرة' : ''].filter(Boolean).join(' و ') + ' — ' + missing.slice(0, 3).map(n => n.name).join('، ') + (missing.length > 3 ? '…' : '')),
+        h('button', { class: 'mini', type: 'button', onclick: () => restoreFrom(b.lib, missing) }, 'رجّع الناقص')));
+      if (rows.length >= 8) break;
+    }
+    if (!rows.length) bkBox.append(h('div', { class: 'muted', style: { fontSize: '13px' } }, 'كل شي في النسخ الاحتياطية موجود في مكتبتك الحين ✓'));
+  });
   const keyInp = h('input', { class: 'field ltr', type: 'password', placeholder: 'AIza…', value: st.geminiKey || '', style: { flex: 1, minWidth: '240px' } });
   const keyMsg = h('div', { style: { fontSize: '12px', color: 'var(--muted)' } }, st.geminiKey ? 'المفتاح محفوظ ✓' : 'بدون مفتاح ما تشتغل البطاقات والاختبارات');
   const saveKey = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
@@ -801,6 +820,24 @@ api.onPulled(async list => {
   if (nav.view !== 'lecture') renderView();
   renderSidebar();
 });
+
+async function restoreFrom(old, missing) {
+  const now = Date.now();
+  const add = n => { if (lib.nodes[n.id]) return; lib.nodes[n.id] = { ...n, restored: now }; delete lib.deleted[n.id]; };
+  for (const n of missing) {
+    add(n);
+    // bring back its parents too
+    let pid = n.parentId; while (pid && !lib.nodes[pid] && old.nodes[pid]) { add(old.nodes[pid]); pid = old.nodes[pid].parentId; }
+    if (n.parentId && !lib.nodes[n.parentId]) lib.nodes[n.id].parentId = null;
+  }
+  for (const [id, t] of Object.entries(old.tags || {})) if (!lib.tags[id] && !lib.deleted[id]) lib.tags[id] = t;
+  // lectures that had been put in "محاضرات مسترجعة" go back to their real place
+  for (const n of Object.values(lib.nodes)) if (n.type === 'lecture' && old.nodes[n.id] && lib.nodes[n.parentId]?.recovered) { const o = old.nodes[n.id]; n.parentId = lib.nodes[o.parentId] ? o.parentId : n.parentId; n.name = o.name; }
+  for (const box of Object.values(lib.nodes)) if (box.recovered && !Object.values(lib.nodes).some(n => n.parentId === box.id)) { delete lib.nodes[box.id]; lib.deleted[box.id] = Date.now(); }
+  await saveLib(true);
+  render();
+  toast('رجعت ' + missing.length + ' عنصر لمكتبتك');
+}
 
 // ---------------- recover lectures whose files exist but that are missing from the library ----------------
 let recovering = false;
