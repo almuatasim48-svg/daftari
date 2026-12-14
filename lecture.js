@@ -117,7 +117,8 @@ export async function openLecture(container, ctx) {
   const sumBtn = h('button', { class: 'btn', type: 'button', html: '<svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span class="lb">ملخص</span>', onclick: () => ctx.openSummary() });
   head.querySelector('.saved').before(recLbl, recBtn, pomoBtn);
   const expBtn = h('button', { class: 'icon-btn', type: 'button', title: 'تصدير', 'aria-label': 'تصدير', html: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>', onclick: () => exportDialog() });
-  moreBtn.before(nightBtn, expBtn);
+  const findBtn = h('button', { class: 'icon-btn', type: 'button', title: 'ابحث في المحاضرة (Ctrl+F)', 'aria-label': 'ابحث في المحاضرة', html: '<svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>', onclick: () => openFind() });
+  moreBtn.before(findBtn, nightBtn, expBtn);
   // study time: count a minute when the person touched something in the last 2 minutes
   let lastAct = Date.now();
   const markAct = () => { lastAct = Date.now(); };
@@ -419,6 +420,78 @@ export async function openLecture(container, ctx) {
     relayout();
     pagesEl.scrollTop = top * ratio;
   }
+  // ---------- page indicator ----------
+  const pageInd = h('div', { class: 'page-ind', 'aria-live': 'polite' });
+  root.append(pageInd);
+  function visiblePage() {
+    const vr = pagesEl.getBoundingClientRect(); let best = 0, bestA = -1;
+    boards.forEach((b, k) => { const r = b.el.getBoundingClientRect(); const a = Math.max(0, Math.min(r.bottom, vr.bottom) - Math.max(r.top, vr.top)); if (a > bestA) { bestA = a; best = k; } });
+    return best;
+  }
+  let indT = null;
+  pagesEl.addEventListener('scroll', () => {
+    if (!boards.length) return;
+    pageInd.innerHTML = `<span class="ltr">${visiblePage() + 1} / ${boards.length}</span>`;
+    pageInd.classList.add('show');
+    clearTimeout(indT); indT = setTimeout(() => pageInd.classList.remove('show'), 1400);
+  }, { passive: true });
+
+  // ---------- find in lecture ----------
+  let findBox = null;
+  const normQ = t => String(t || '').toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ');
+  function clearHits() { root.querySelectorAll('.hitmark').forEach(e => e.remove()); }
+  async function pageSearchItems(i) {
+    const pd = data.pages[i] || {};
+    const typed = (pd.items || []).filter(t => t.t === 'text').map(t => ({ x: t.x, y: t.y, w: maxW(i, t), h: t.s * 1.4, str: t.html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' '), board: true }));
+    const pdf = blank || !doc ? [] : await pageTextItems(i);
+    return { items: [...pdf, ...typed], note: pd.note || '' };
+  }
+  function openFind() {
+    if (findBox) { findBox.querySelector('input').select(); return; }
+    const input = h('input', { class: 'field', type: 'text', dir: 'auto', placeholder: 'اكتب كلمة…', 'aria-label': 'كلمة البحث' });
+    const info = h('span', { class: 'muted find-info' });
+    const list = h('div', { class: 'find-list' });
+    const close = () => { findBox?.remove(); findBox = null; clearHits(); };
+    findBox = h('div', { class: 'find-box' },
+      h('div', { class: 'find-row' }, input, info, h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'إغلاق البحث', html: '<svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>', onclick: close })),
+      list);
+    root.append(findBox);
+    input.focus();
+    let runId = 0, t = null;
+    const run = async () => {
+      const my = ++runId; const q = normQ(input.value.trim());
+      list.innerHTML = ''; clearHits();
+      if (q.length < 2) { info.textContent = ''; return; }
+      info.textContent = 'أدوّر…';
+      let pages = 0, total = 0;
+      for (let i = 0; i < boards.length; i++) {
+        const { items, note } = await pageSearchItems(i);
+        if (my !== runId || !findBox) return;
+        const hits = items.filter(it => normQ(it.str).includes(q));
+        const noteHit = normQ(note).includes(q);
+        if (!hits.length && !noteHit) continue;
+        pages++; total += hits.length + (noteHit ? 1 : 0);
+        const g = geo(i), s = S();
+        for (const it of hits) {
+          const x = it.board ? it.x : g.G + it.x, y = it.board ? it.y : g.M + it.y;
+          boards[i].el.append(h('div', { class: 'hitmark', style: { left: x * s - 2 + 'px', top: y * s - 1 + 'px', width: it.w * s + 4 + 'px', height: it.h * s + 2 + 'px' } }));
+        }
+        const src = hits[0] ? hits[0].str : note;
+        const k = normQ(src).indexOf(q);
+        const snip = src.slice(Math.max(0, k - 30), k + q.length + 40).trim();
+        const row = h('button', { class: 'find-item', type: 'button', onclick: () => { boards[i].row.scrollIntoView({ behavior: 'smooth', block: 'start' }); list.querySelectorAll('.on').forEach(e => e.classList.remove('on')); row.classList.add('on'); } },
+          h('b', {}, (blank ? 'صفحة ' : 'سلايد ') + (i + 1)), h('span', { dir: 'auto' }, (hits.length ? '' : 'في ملاحظتك: ') + snip));
+        list.append(row);
+      }
+      info.textContent = pages ? `${pages} ${blank ? 'صفحة' : 'سلايد'}` : 'ما لقيتها';
+    };
+    input.oninput = () => { clearTimeout(t); t = setTimeout(run, 250); };
+    input.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      if (e.key === 'Enter') { e.preventDefault(); const items = [...list.children]; if (!items.length) return; const cur = items.findIndex(x => x.classList.contains('on')); items[(cur + 1) % items.length].click(); }
+    };
+  }
+
   const ro = new ResizeObserver(() => {
     const nw = root.clientWidth < 1100;
     if (nw !== narrow) { narrow = nw; root.classList.toggle('narrow', nw); drawStrip(); }
@@ -985,6 +1058,7 @@ export async function openLecture(container, ctx) {
     if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); setZoom(zoom * 1.15); return; }
     if (mod && e.key === '-') { e.preventDefault(); setZoom(zoom / 1.15); return; }
     if (mod && e.key === '0') { e.preventDefault(); setZoom(1); return; }
+    if (mod && (e.key.toLowerCase() === 'f' || e.key === 'ب')) { e.preventDefault(); openFind(); return; }
     if (typing || mod || e.altKey) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
       e.preventDefault();
