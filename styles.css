@@ -483,4 +483,5 @@ mark { background: #FFE27A; color: #1B1B1B; border-radius: 3px; padding: 0 2px; 
 .find-item span { font-size: 13px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .hitmark { position: absolute; z-index: 3; border-radius: 4px; background: rgba(255, 214, 10, .38); outline: 2px solid rgba(255, 190, 0, .85); pointer-events: none; }
 
-.ink .imghandle { fill: var(--accent); stroke: #fff; stroke-width: 1.5; cursor: nwse-resize; }
+.ink .imghandle { fill: var(--accent); stroke: #fff; stroke-width: 1.5; pointer-events: all; }
+.ink .imghandle.nw, .ink .imghandle.se { cursor: nwse-resize; } .ink .imghandle.ne, .ink .imghandle.sw { cursor: nesw-resize; } .ink .imghandle.n, .ink .imghandle.s { cursor: ns-resize; } .ink .imghandle.e, .ink .imghandle.w { cursor: ew-resize; }

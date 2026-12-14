@@ -579,7 +579,14 @@ export async function openLecture(container, ctx) {
     if (selected && selected.i === i) {
       const it = pd.items.find(x => x.id === selected.id);
       const bb = it && bbox(it);
-      if (it && it.t === 'img') { const hd = document.createElementNS(NS, 'circle'); hd.setAttribute('class', 'imghandle'); hd.setAttribute('cx', it.x + it.gw); hd.setAttribute('cy', it.y + it.gh); hd.setAttribute('r', 7 / Math.max(.5, S())); svg.append(hd); }
+      if (it && it.t === 'img') for (const [k, hx, hy] of imgHandles(it)) {
+        const corner = k.length === 2, z = Math.max(.5, S());
+        const hd = document.createElementNS(NS, corner ? 'circle' : 'rect');
+        hd.setAttribute('class', 'imghandle ' + k);
+        if (corner) { hd.setAttribute('cx', hx); hd.setAttribute('cy', hy); hd.setAttribute('r', 6.5 / z); }
+        else { const w = (k === 'n' || k === 's' ? 18 : 7) / z, hh = (k === 'n' || k === 's' ? 7 : 18) / z; hd.setAttribute('x', hx - w / 2); hd.setAttribute('y', hy - hh / 2); hd.setAttribute('width', w); hd.setAttribute('height', hh); hd.setAttribute('rx', 3.5 / z); }
+        svg.append(hd);
+      }
       if (bb) { const r = document.createElementNS(NS, 'rect'); r.setAttribute('class', 'selbox'); r.setAttribute('x', bb.x); r.setAttribute('y', bb.y); r.setAttribute('width', bb.w); r.setAttribute('height', bb.h); r.setAttribute('rx', 4); svg.append(r); }
     }
     renderTexts(i);
@@ -717,7 +724,7 @@ export async function openLecture(container, ctx) {
       }
       if (tool === 'select') {
         const si = selItem();
-        if (si && si.t === 'img' && selected.i === i && Math.hypot(p[0] - (si.x + si.gw), p[1] - (si.y + si.gh)) < 12 / Math.max(.5, S())) return resizeImg(i, si, e);
+        if (si && si.t === 'img' && selected.i === i) { const hk = imgHandles(si).find(([, hx, hy]) => Math.hypot(p[0] - hx, p[1] - hy) < 12 / Math.max(.5, S())); if (hk) return resizeImg(i, si, e, hk[0]); }
         const hit = hitTest(i, p);
         if (hit) { setSelected({ i, id: hit.id }); dragMove(i, hit, e); }
         else setSelected(null);
@@ -944,7 +951,7 @@ export async function openLecture(container, ctx) {
       pageData(i).items.push(stamp({ t: 'img', id, r: rel, x, y, gw, gh }));
       setTool('select'); setSelected({ i, id });
       renderPage(i); scheduleSave();
-      toastL('انحطت الصورة. اسحبها عشان تحركها، والنقطة اللي بالزاوية تكبّرها وتصغّرها');
+      toastL('انحطت الصورة. اسحبها عشان تحركها، النقاط اللي بالزوايا تكبّرها، واللي على الأطراف تمطّها عرض أو طول');
     } catch (err) { toastL('ما قدرت أضيف الصورة: ' + err.message); }
   }
   function pickImage() {
@@ -971,12 +978,33 @@ export async function openLecture(container, ctx) {
     const at = bEl ? { i: Number(bEl.dataset.i), p: boardPt(Number(bEl.dataset.i), e) } : null;
     files.forEach(f => insertImage(f, at));
   });
-  function resizeImg(i, it, e) {
-    e.preventDefault();
-    const before = JSON.stringify(pageData(i).items), ratio = it.gh / it.gw;
-    capture(e, ev => { const q = boardPt(i, ev); it.gw = r1(Math.max(20, q[0] - it.x)); it.gh = r1(it.gw * ratio); renderPage(i); },
-      () => { undo.push({ i, items: before }); redo = []; scheduleSave(); });
+  function imgHandles(it) {
+    const { x, y, gw: w, gh: hh } = it;
+    return [['nw', x, y], ['n', x + w / 2, y], ['ne', x + w, y], ['e', x + w, y + hh / 2], ['se', x + w, y + hh], ['s', x + w / 2, y + hh], ['sw', x, y + hh], ['w', x, y + hh / 2]];
   }
+  // corners keep the shape (Shift = free), side handles stretch one direction
+  function resizeImg(i, it, e, k = 'se') {
+    e.preventDefault();
+    const before = JSON.stringify(pageData(i).items), o = { x: it.x, y: it.y, w: it.gw, h: it.gh }, ratio = o.h / o.w, MIN = 20;
+    capture(e, ev => {
+      const q = boardPt(i, ev);
+      let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
+      if (k.includes('w')) x0 = Math.min(q[0], x1 - MIN);
+      if (k.includes('e')) x1 = Math.max(q[0], x0 + MIN);
+      if (k.includes('n')) y0 = Math.min(q[1], y1 - MIN);
+      if (k.includes('s')) y1 = Math.max(q[1], y0 + MIN);
+      if (k.length === 2 && !ev.shiftKey) {
+        // keep aspect: follow whichever direction moved more
+        let w = x1 - x0, hh = y1 - y0;
+        if (w / o.w > hh / o.h) hh = w * ratio; else w = hh / ratio;
+        if (k.includes('w')) x0 = x1 - w; else x1 = x0 + w;
+        if (k.includes('n')) y0 = y1 - hh; else y1 = y0 + hh;
+      }
+      it.x = r1(x0); it.y = r1(y0); it.gw = r1(x1 - x0); it.gh = r1(y1 - y0);
+      renderPage(i);
+    }, () => { undo.push({ i, items: before }); redo = []; scheduleSave(); });
+  }
+
   function dragMove(i, it, e) {
     const start = boardPt(i, e);
     let moved = false; let before = JSON.stringify(pageData(i).items);
