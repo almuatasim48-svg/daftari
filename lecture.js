@@ -155,6 +155,7 @@ export async function openLecture(container, ctx) {
       toolbar.append(wrap);
     }
     toolbar.append(h('span', { class: 'tb-sep' }),
+      h('button', { class: 'icon-btn', type: 'button', title: 'إضافة صورة (أو اضغط مكان والصق Ctrl+V)', 'aria-label': 'إضافة صورة', html: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-8 9"/></svg>', onclick: () => pickImage() }),
       h('button', { class: 'icon-btn', type: 'button', title: 'تراجع (Ctrl+Z)', 'aria-label': 'تراجع', html: icon('undo'), onclick: doUndo }),
       h('button', { class: 'icon-btn', type: 'button', title: 'إعادة (Ctrl+Y)', 'aria-label': 'إعادة', html: icon('redo'), onclick: doRedo }),
       h('span', { class: 'tb-sep' }),
@@ -547,11 +548,18 @@ export async function openLecture(container, ctx) {
     if (it.t === 'pen') { e = document.createElementNS(NS, 'path'); e.setAttribute('d', strokePath(it.pts, it.w, it.sm !== false)); e.setAttribute('fill', it.c); }
     else if (it.t === 'hl') { e = document.createElementNS(NS, 'path'); e.setAttribute('d', polyline(it.pts)); e.setAttribute('fill', 'none'); e.setAttribute('stroke', it.c); e.setAttribute('stroke-width', it.w); e.setAttribute('stroke-linecap', it.pts.length === 2 ? 'butt' : 'round'); e.setAttribute('stroke-linejoin', 'round'); e.setAttribute('stroke-opacity', '0.5'); e.setAttribute('class', 'hl'); }
     else if (it.t === 'shape') e = shapeEl(it);
+    else if (it.t === 'img') {
+      e = document.createElementNS(NS, 'image');
+      e.setAttribute('x', it.x); e.setAttribute('y', it.y); e.setAttribute('width', it.gw); e.setAttribute('height', it.gh); e.setAttribute('preserveAspectRatio', 'none');
+      const u = imgUrls.get(it.r);
+      if (u) e.setAttribute('href', u); else loadImg(it.r);
+    }
     if (e) e.dataset.id = it.id;
     return e;
   }
   function bbox(it) {
     if (it.t === 'pen' || it.t === 'hl') { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of it.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } const p = it.w / 2 + 2; return { x: x0 - p, y: y0 - p, w: x1 - x0 + 2 * p, h: y1 - y0 + 2 * p }; }
+    if (it.t === 'img') return { x: it.x - 2, y: it.y - 2, w: it.gw + 4, h: it.gh + 4 };
     if (it.t === 'shape') { const b = normG(it); const p = it.w + 2; return { x: b.x - p, y: b.y - p, w: b.w + 2 * p, h: b.h + 2 * p }; }
     return null;
   }
@@ -559,7 +567,8 @@ export async function openLecture(container, ctx) {
     const b = boards[i]; const pd = pageData(i);
     const svg = b.svg;
     while (svg.firstChild) svg.firstChild.remove();
-    for (const it of pd.items) if (it.t !== 'text') { const e = itemEl(it); if (e) svg.append(e); }
+    for (const it of pd.items) if (it.t === 'img') { const e = itemEl(it); if (e) svg.append(e); }
+    for (const it of pd.items) if (it.t !== 'text' && it.t !== 'img') { const e = itemEl(it); if (e) svg.append(e); }
     if (tool === 'occ' && pd.occ?.length) {
       const g0 = geo(i);
       pd.occ.forEach((bx, k) => {
@@ -570,6 +579,7 @@ export async function openLecture(container, ctx) {
     if (selected && selected.i === i) {
       const it = pd.items.find(x => x.id === selected.id);
       const bb = it && bbox(it);
+      if (it && it.t === 'img') { const hd = document.createElementNS(NS, 'circle'); hd.setAttribute('class', 'imghandle'); hd.setAttribute('cx', it.x + it.gw); hd.setAttribute('cy', it.y + it.gh); hd.setAttribute('r', 7 / Math.max(.5, S())); svg.append(hd); }
       if (bb) { const r = document.createElementNS(NS, 'rect'); r.setAttribute('class', 'selbox'); r.setAttribute('x', bb.x); r.setAttribute('y', bb.y); r.setAttribute('width', bb.w); r.setAttribute('height', bb.h); r.setAttribute('rx', 4); svg.append(r); }
     }
     renderTexts(i);
@@ -679,6 +689,7 @@ export async function openLecture(container, ctx) {
       if (e.target.closest('.tbox')) return;
       closePop();
       const p = pt(e);
+      lastPt = { i, p };
       if (tool === 'text') {
         e.preventDefault();
         if (editing) { endEdit(); }
@@ -705,6 +716,8 @@ export async function openLecture(container, ctx) {
         return dragRect(i, e, p, r => { if (r.w < 6 || r.h < 4) return; (pd.occ ||= []).push({ id: uid(), x: r1(r.x - g0.G), y: r1(r.y - g0.M), w: r1(r.w), h: r1(r.h) }); renderPage(i); scheduleSave(); drawStrip(); });
       }
       if (tool === 'select') {
+        const si = selItem();
+        if (si && si.t === 'img' && selected.i === i && Math.hypot(p[0] - (si.x + si.gw), p[1] - (si.y + si.gh)) < 12 / Math.max(.5, S())) return resizeImg(i, si, e);
         const hit = hitTest(i, p);
         if (hit) { setSelected({ i, id: hit.id }); dragMove(i, hit, e); }
         else setSelected(null);
@@ -844,6 +857,7 @@ export async function openLecture(container, ctx) {
   function dist2seg(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1]; const L = dx * dx + dy * dy; let t = L ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
   function hitItem(p, it, tol) {
     if (it.t === 'pen' || it.t === 'hl') { const r = it.w / 2 + tol; for (let k = 0; k < it.pts.length; k++) { const a = it.pts[k], b = it.pts[k + 1] || a; if (dist2seg(p, a, b) <= r) return true; } return false; }
+    if (it.t === 'img') return p[0] >= it.x - tol && p[0] <= it.x + it.gw + tol && p[1] >= it.y - tol && p[1] <= it.y + it.gh + tol;
     if (it.t === 'shape') {
       if (it.kind === 'line' || it.kind === 'arrow') return dist2seg(p, [it.x, it.y], [it.x + it.gw, it.y + it.gh]) <= it.w / 2 + tol;
       const b = normG(it); return p[0] >= b.x - tol && p[0] <= b.x + b.w + tol && p[1] >= b.y - tol && p[1] <= b.y + b.h + tol;
@@ -856,7 +870,7 @@ export async function openLecture(container, ctx) {
     return false;
   }
   let currentHitPage = 0;
-  function hitTest(i, p, tol = 4) { currentHitPage = i; const items = pageData(i).items; for (let k = items.length - 1; k >= 0; k--) if (hitItem(p, items[k], tol / Math.max(.5, S()) * 1.2)) return items[k]; return null; }
+  function hitTest(i, p, tol = 4) { currentHitPage = i; const items = pageData(i).items; const tt = tol / Math.max(.5, S()) * 1.2; for (let k = items.length - 1; k >= 0; k--) if (items[k].t !== 'img' && hitItem(p, items[k], tt)) return items[k]; for (let k = items.length - 1; k >= 0; k--) if (items[k].t === 'img' && hitItem(p, items[k], tt)) return items[k]; return null; }
   function normG(it) { return norm({ x: it.x, y: it.y, w: it.gw, h: it.gh }); }
 
   function erase(i, e, p0) {
@@ -897,6 +911,71 @@ export async function openLecture(container, ctx) {
       ring.remove();
       if (changed) { undo.push({ i, items: before }); redo = []; scheduleSave(); }
     });
+  }
+  // ---------- images ----------
+  const imgUrls = new Map(), imgLoading = new Set();
+  let lastPt = null;
+  async function loadImg(rel) {
+    if (imgLoading.has(rel)) return; imgLoading.add(rel);
+    const bytes = await api.loadBlob(rel);
+    if (!bytes) { imgLoading.delete(rel); return; }
+    imgUrls.set(rel, URL.createObjectURL(new Blob([bytes], { type: rel.endsWith('.png') ? 'image/png' : 'image/jpeg' })));
+    boards.forEach((b, k) => { if ((data.pages[k]?.items || []).some(t => t.r === rel)) renderPage(k); });
+  }
+  async function insertImage(file, at) {
+    if (!file || !/^image\//.test(file.type)) return;
+    try {
+      const bmp = await createImageBitmap(file);
+      const mx = 1600, sc = Math.min(1, mx / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+      const cx = c.getContext('2d');
+      const png = file.type === 'image/png' && file.size < 700000;
+      if (!png) { cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height); }
+      cx.drawImage(bmp, 0, 0, c.width, c.height);
+      const blob = await new Promise(r => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.86));
+      const id = uid(), rel = `images/${node.id}-${id}.${png ? 'png' : 'jpg'}`;
+      await api.saveBlob(rel, new Uint8Array(await blob.arrayBuffer()));
+      imgUrls.set(rel, URL.createObjectURL(blob));
+      const i = at ? at.i : visiblePage(), g = geo(i);
+      const gw = r1(Math.min(g.W * 0.5, bmp.width / 2)), gh = r1(gw * bmp.height / bmp.width);
+      let x = at ? at.p[0] : g.G + (g.W - gw) / 2, y = at ? at.p[1] : g.M + (g.H - gh) / 2;
+      x = r1(Math.max(0, Math.min(g.BW - gw, x))); y = r1(Math.max(0, Math.min(g.BH - gh, y)));
+      pushUndo(i);
+      pageData(i).items.push(stamp({ t: 'img', id, r: rel, x, y, gw, gh }));
+      setTool('select'); setSelected({ i, id });
+      renderPage(i); scheduleSave();
+      toastL('انحطت الصورة. اسحبها عشان تحركها، والنقطة اللي بالزاوية تكبّرها وتصغّرها');
+    } catch (err) { toastL('ما قدرت أضيف الصورة: ' + err.message); }
+  }
+  function pickImage() {
+    const inp = h('input', { type: 'file', accept: 'image/*', multiple: true });
+    inp.onchange = async () => { const at = lastPt; let n = 0; for (const f of inp.files) { await insertImage(f, at && { i: at.i, p: [at.p[0] + n * 20, at.p[1] + n * 20] }); n++; } };
+    inp.click();
+  }
+  const onPaste = e => {
+    const t = e.target;
+    if (t && t.closest && (t.closest('[contenteditable=true]') || t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
+    if (document.querySelector('.modal-bg, .st-bg')) return;
+    const files = [...(e.clipboardData?.items || [])].filter(x => x.kind === 'file' && x.type.startsWith('image/')).map(x => x.getAsFile());
+    if (!files.length) return;
+    e.preventDefault();
+    files.forEach(f => insertImage(f, lastPt));
+  };
+  document.addEventListener('paste', onPaste);
+  pagesEl.addEventListener('dragover', e => { if ([...(e.dataTransfer?.items || [])].some(x => x.kind === 'file')) e.preventDefault(); });
+  pagesEl.addEventListener('drop', e => {
+    const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    const bEl = e.target.closest && e.target.closest('.board');
+    const at = bEl ? { i: Number(bEl.dataset.i), p: boardPt(Number(bEl.dataset.i), e) } : null;
+    files.forEach(f => insertImage(f, at));
+  });
+  function resizeImg(i, it, e) {
+    e.preventDefault();
+    const before = JSON.stringify(pageData(i).items), ratio = it.gh / it.gw;
+    capture(e, ev => { const q = boardPt(i, ev); it.gw = r1(Math.max(20, q[0] - it.x)); it.gh = r1(it.gw * ratio); renderPage(i); },
+      () => { undo.push({ i, items: before }); redo = []; scheduleSave(); });
   }
   function dragMove(i, it, e) {
     const start = boardPt(i, e);
@@ -1084,10 +1163,16 @@ export async function openLecture(container, ctx) {
       await pg.render({ canvasContext: sc.getContext('2d'), viewport: vp }).promise;
       x.drawImage(sc, g.G * k, g.M * k, g.W * k, g.H * k);
     }
+    // pictures
+    for (const it of pd.items.filter(t => t.t === 'img')) {
+      const bytes = await api.loadBlob(it.r); if (!bytes) continue;
+      const bm = await createImageBitmap(new Blob([bytes])).catch(() => null);
+      if (bm) x.drawImage(bm, it.x * k, it.y * k, it.gw * k, it.gh * k);
+    }
     // ink
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', `0 0 ${g.BW} ${g.BH}`); svg.setAttribute('width', g.BW * k); svg.setAttribute('height', g.BH * k);
-    for (const it of pd.items) if (it.t !== 'text') { const e = itemEl(it); if (e) svg.append(e); }
+    for (const it of pd.items) if (it.t !== 'text' && it.t !== 'img') { const e = itemEl(it); if (e) svg.append(e); }
     const img = new Image();
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
     await img.decode().catch(() => { });
@@ -1165,7 +1250,7 @@ export async function openLecture(container, ctx) {
       if (editing) endEdit();
       if (saveT) await flush();
       closed = true;
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey); document.removeEventListener('paste', onPaste); imgUrls.forEach(u => URL.revokeObjectURL(u));
       clearInterval(pomoTimer); clearInterval(actTimer); document.removeEventListener('keydown', markAct);
       if (rec) rec.mr.stop(); if (audioEl) audioEl.pause();
       window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide);

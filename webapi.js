@@ -181,7 +181,7 @@ async function mergeLibrary(f) {
 async function upload(rel) {
   const f = await getFile(rel); if (!f) return null;
   const body = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
-  const mime = rel.endsWith('.pdf') ? 'application/pdf' : rel.endsWith('.webm') ? 'audio/webm' : 'application/json';
+  const mime = rel.endsWith('.pdf') ? 'application/pdf' : rel.endsWith('.webm') ? 'audio/webm' : rel.endsWith('.png') ? 'image/png' : rel.endsWith('.jpg') ? 'image/jpeg' : 'application/json';
   const st = state.files[rel];
   if (st && st.id) {
     const r = await gapi(`${UPLOAD}/files/${st.id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': mime }, body });
