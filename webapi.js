@@ -34,17 +34,35 @@ let state = { folderId: null, account: null, files: {}, dirty: [], deleted: [] }
 const stateReady = getMeta('sync').then(s => { if (s) state = Object.assign(state, s); });
 const saveState = () => setMeta('sync', state);
 const listeners = { status: [], pulled: [] };
+// several tabs/windows of the app share one database: keep them in step
+const bc = 'BroadcastChannel' in window ? new BroadcastChannel('daftari') : null;
+if (bc) bc.onmessage = e => { if (e.data && e.data.t === 'lib') emit('pulled', ['library.json']); };
 const emit = (k, v) => listeners[k].forEach(cb => { try { cb(v); } catch { } });
 
-function markDirty(rel) {
+async function freshState() {
+  const s = await getMeta('sync');
+  if (s) { s.dirty = [...new Set([...(s.dirty || []), ...state.dirty])]; state = Object.assign(state, s); }
+}
+async function markDirty(rel) {
+  await stateReady; await freshState();
   if (!state.dirty.includes(rel)) state.dirty.push(rel);
   state.deleted = state.deleted.filter(r => r !== rel);
-  saveState(); schedule(3000);
+  await saveState(); schedule(3000);
 }
-function markDeleted(rel) {
+async function markDeleted(rel) {
+  await stateReady; await freshState();
   state.dirty = state.dirty.filter(r => r !== rel);
   if (state.files[rel] && !state.deleted.includes(rel)) state.deleted.push(rel);
-  saveState(); schedule(3000);
+  await saveState(); schedule(3000);
+}
+// library.json is written whole: merge with what's on disk so a stale tab can never drop lectures
+function mergeLibs(base, mine) {
+  if (!base) return mine;
+  const deleted = { ...(base.deleted || {}), ...(mine.deleted || {}) };
+  const nodes = { ...(base.nodes || {}), ...(mine.nodes || {}) };
+  const tags = { ...(base.tags || {}), ...(mine.tags || {}) };
+  for (const id of Object.keys(deleted)) { delete nodes[id]; delete tags[id]; }
+  return { ...base, ...mine, nodes, tags, deleted };
 }
 
 // ---------------- Google sign-in (Google Identity Services token client) ----------------
@@ -167,8 +185,8 @@ async function mergeLibrary(f) {
   try { remote = JSON.parse(dec.decode(await downloadBytes(f.id))); } catch { }
   const lf = await getFile('library.json');
   try { local = JSON.parse(asText(lf?.data)); } catch { }
-  if (!remote) return;
-  if (!local) { await putFile('library.json', JSON.stringify(remote)); return; }
+  if (!remote) return { changed: !!local };
+  if (!local) { await putFile('library.json', JSON.stringify(remote)); return { changed: false }; }
   const localNewer = (lf?.mtime || 0) > Date.parse(f.modifiedTime);
   const localEmpty = !local.nodes || !Object.keys(local.nodes).length;
   const [older, newer] = localNewer && !localEmpty ? [remote, local] : [local, remote];
@@ -176,13 +194,18 @@ async function mergeLibrary(f) {
   const nodes = { ...(older.nodes || {}), ...(newer.nodes || {}) };
   const tags = { ...(older.tags || {}), ...(newer.tags || {}) };
   for (const id of Object.keys(deleted)) { delete nodes[id]; delete tags[id]; }
-  await putFile('library.json', JSON.stringify({ ...older, ...newer, nodes, tags, deleted, settings: localEmpty ? remote.settings : newer.settings, ui: { expanded: { ...(older.ui?.expanded || {}), ...(newer.ui?.expanded || {}) } } }));
+  const merged = { ...older, ...newer, nodes, tags, deleted, settings: localEmpty ? remote.settings : newer.settings, ui: { expanded: { ...(older.ui?.expanded || {}), ...(newer.ui?.expanded || {}) } } };
+  await putFile('library.json', JSON.stringify(merged));
+  const key = l => JSON.stringify([Object.keys(l.nodes || {}).sort(), Object.keys(l.tags || {}).sort(), Object.keys(l.deleted || {}).sort()]);
+  // anything the remote copy lacks (or local edits newer than it) has to go back up
+  return { changed: key(merged) !== key(remote) || (localNewer && !localEmpty) };
 }
+let remoteIds = {};
 async function upload(rel) {
   const f = await getFile(rel); if (!f) return null;
   const body = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
   const mime = rel.endsWith('.pdf') ? 'application/pdf' : rel.endsWith('.webm') ? 'audio/webm' : rel.endsWith('.png') ? 'image/png' : rel.endsWith('.jpg') ? 'image/jpeg' : 'application/json';
-  const st = state.files[rel];
+  const st = state.files[rel] || (remoteIds[rel] && { id: remoteIds[rel] });
   if (st && st.id) {
     const r = await gapi(`${UPLOAD}/files/${st.id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': mime }, body });
     if (r.ok) return r.json();
@@ -196,16 +219,24 @@ async function upload(rel) {
 }
 async function cycle() {
   emit('status', { state: 'syncing' });
+  await freshState();
+  for (const rel of await allKeys()) {
+    if (rel.startsWith('thumbs/')) continue;
+    const st = state.files[rel];
+    if (!st) { if (!state.dirty.includes(rel) && !state.deleted.includes(rel)) state.dirty.push(rel); continue; }
+    if (st.lm == null) { st.lm = (await getFile(rel))?.mtime || 0; continue; }
+    if (!state.dirty.includes(rel)) { const f = await getFile(rel); if (f && f.mtime > st.lm + 1) state.dirty.push(rel); }
+  }
   await ensureFolder();
-  const pulled = []; const seen = new Set();
+  const pulled = []; const seen = new Set(); remoteIds = {};
   for (const f of await listRemote()) {
     const rel = f.appProperties && f.appProperties.rel;
     if (!rel || rel.includes('..')) continue;
-    seen.add(rel);
+    seen.add(rel); remoteIds[rel] = f.id;
     const st = state.files[rel];
     if (st && st.remoteModified === f.modifiedTime && st.id === f.id) continue;
     if (state.deleted.includes(rel)) continue;
-    if (rel === 'library.json' && state.dirty.includes(rel)) { await mergeLibrary(f); state.files[rel] = { id: f.id, remoteModified: f.modifiedTime }; pulled.push(rel); await saveState(); continue; }
+    if (rel === 'library.json') { const m = await mergeLibrary(f); const lm = (await getFile(rel))?.mtime || 0; if (m && m.changed) { if (!state.dirty.includes(rel)) state.dirty.push(rel); } else state.dirty = state.dirty.filter(r => r !== rel); state.files[rel] = { id: f.id, remoteModified: f.modifiedTime, lm: m && m.changed ? 0 : lm }; pulled.push(rel); await saveState(); continue; }
     if (state.dirty.includes(rel)) {
       const lf = await getFile(rel);
       if (Date.parse(f.modifiedTime) <= (lf?.mtime || 0)) { state.files[rel] = { id: f.id, remoteModified: f.modifiedTime }; continue; }
@@ -213,8 +244,9 @@ async function cycle() {
     }
     const bytes = await downloadBytes(f.id);
     if (state.dirty.includes(rel)) continue; // edited locally while downloading: keep the local edit, it uploads below
-    await putFile(rel, storeAs(rel, bytes), Date.parse(f.modifiedTime));
-    state.files[rel] = { id: f.id, remoteModified: f.modifiedTime };
+    const mt = Date.parse(f.modifiedTime);
+    await putFile(rel, storeAs(rel, bytes), mt);
+    state.files[rel] = { id: f.id, remoteModified: f.modifiedTime, lm: mt };
     pulled.push(rel); await saveState();
   }
   for (const rel of Object.keys(state.files)) {
@@ -228,9 +260,13 @@ async function cycle() {
     delete state.files[rel]; state.deleted = state.deleted.filter(r => r !== rel); await saveState();
   }
   for (const rel of [...state.dirty]) {
+    const before = (await getFile(rel))?.mtime || 0;
     const res = await upload(rel);
-    if (res && res.id) state.files[rel] = { id: res.id, remoteModified: res.modifiedTime };
-    state.dirty = state.dirty.filter(r => r !== rel); await saveState();
+    if (res && res.id) state.files[rel] = { id: res.id, remoteModified: res.modifiedTime, lm: before };
+    // only clear the flag if the file wasn't changed again while it was uploading
+    const now = (await getFile(rel))?.mtime || 0;
+    if (now === before) state.dirty = state.dirty.filter(r => r !== rel);
+    await saveState();
   }
   emit('status', { state: 'synced', at: Date.now() });
 }
@@ -238,7 +274,12 @@ async function runNow() {
   if (!active) return { ok: false };
   if (running) { again = true; return running; }
   running = (async () => {
-    try { do { again = false; await cycle(); } while (again); return { ok: true }; }
+    try {
+      const run = async () => { do { again = false; await cycle(); } while (again); };
+      if (navigator.locks) { let got = false; await navigator.locks.request('daftari-sync', { ifAvailable: true }, async l => { if (!l) return; got = true; await run(); }); if (!got) { schedule(15000); return { ok: true, busy: true }; } }
+      else await run();
+      return { ok: true };
+    }
     catch (e) {
       if (e.code === 'need-token') emit('status', { state: 'needtoken', pending: state.dirty.length });
       else emit('status', { state: navigator.onLine === false || /Failed to fetch|NetworkError/i.test(String(e.message)) ? 'offline' : 'error', message: String(e.message || e).slice(0, 300) });
@@ -280,7 +321,15 @@ async function search(q) {
 
 window.api = {
   loadLibrary: async () => { const f = await getFile('library.json'); try { return f ? JSON.parse(asText(f.data)) : null; } catch { return null; } },
-  saveLibrary: async lib => { await putFile('library.json', JSON.stringify(lib)); markDirty('library.json'); return true; },
+  saveLibrary: async lib => {
+    let disk = null; try { const f = await getFile('library.json'); disk = f ? JSON.parse(asText(f.data)) : null; } catch { }
+    const merged = mergeLibs(disk, lib);
+    await putFile('library.json', JSON.stringify(merged)); markDirty('library.json');
+    bc && bc.postMessage({ t: 'lib' });
+    // tell the caller if the disk had lectures this tab didn't know about
+    return Object.keys(merged.nodes || {}).length !== Object.keys(lib.nodes || {}).length ? merged : true;
+  },
+  listKeys: async prefix => (await allKeys()).filter(k => k.startsWith(prefix)),
   loadLecture: async id => { const f = await getFile('lectures/' + id + '.json'); try { return f ? JSON.parse(asText(f.data)) : { pages: {} }; } catch { return { pages: {} }; } },
   saveLecture: async (id, data) => { await putFile('lectures/' + id + '.json', JSON.stringify(data)); markDirty('lectures/' + id + '.json'); return true; },
   saveBlob: async (rel, bytes) => { await putFile(rel, bytes); markDirty(rel); return true; },

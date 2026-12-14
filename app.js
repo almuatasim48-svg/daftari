@@ -10,7 +10,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.6.6';
+export const APP_VERSION = '0.6.7';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -45,7 +45,11 @@ function normalize(l) {
 let saveT = null;
 function saveLib(now = false) {
   clearTimeout(saveT);
-  const go = () => api.saveLibrary(lib);
+  const go = async () => {
+    const r = await api.saveLibrary(lib);
+    if (r && typeof r === 'object') { lib.nodes = r.nodes; lib.tags = r.tags; lib.deleted = r.deleted; renderSidebar(); }
+    return r;
+  };
   if (now) return go();
   saveT = setTimeout(go, 400);
 }
@@ -786,7 +790,7 @@ function showLogin(status) {
 }
 
 // ---------------- sync events ----------------
-api.onSyncStatus(s => { syncState = s; renderSidebarFoot(); if (nav.view === 'settings') renderView(); });
+api.onSyncStatus(s => { syncState = s; if (s.state === 'synced') setTimeout(recoverOrphans, 500); renderSidebarFoot(); if (nav.view === 'settings') renderView(); });
 api.onPulled(async list => {
   if (list.includes('library.json')) {
     const fresh = normalize(await api.loadLibrary());
@@ -798,6 +802,48 @@ api.onPulled(async list => {
   renderSidebar();
 });
 
+// ---------------- recover lectures whose files exist but that are missing from the library ----------------
+let recovering = false;
+async function recoverOrphans() {
+  if (recovering || !api.listKeys) return; recovering = true;
+  try {
+    const ids = new Set();
+    for (const k of await api.listKeys('pdfs/')) ids.add(k.slice(5).replace(/\.pdf$/, ''));
+    for (const k of await api.listKeys('lectures/')) ids.add(k.slice(9).replace(/\.json$/, ''));
+    const lost = [];
+    for (const id of ids) {
+      if (!id || lib.nodes[id] || lib.deleted[id]) continue;
+      // a PDF lecture whose PDF hasn't arrived yet isn't lost, just still downloading
+      if ((await api.listKeys('pdfs/' + id + '.pdf')).length || (await api.loadLecture(id))?.paper) lost.push(id);
+    }
+    if (!lost.length) return;
+    let box = Object.values(lib.nodes).find(n => n.type === 'subject' && n.recovered);
+    if (!box) { box = { id: uid(), type: 'subject', parentId: null, name: 'محاضرات مسترجعة', color: '#E5484D', created: Date.now(), recovered: true }; lib.nodes[box.id] = box; }
+    let n = 0;
+    for (const id of lost) {
+      const bytes = await api.readPdf(id);
+      let name = '', pages = 0;
+      if (bytes) {
+        try {
+          const doc = await pdfjsLib.getDocument({ data: bytes }).promise; pages = doc.numPages;
+          const md = await doc.getMetadata().catch(() => null);
+          name = (md?.info?.Title || '').trim();
+          if (!name || /^(untitled|microsoft|powerpoint|slide)/i.test(name)) {
+            const tc = await (await doc.getPage(1)).getTextContent();
+            name = tc.items.map(t => t.str).join(' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+          }
+          await doc.destroy();
+        } catch { }
+      }
+      lib.nodes[id] = { id, type: 'lecture', parentId: box.id, name: name || 'محاضرة مسترجعة ' + (++n), created: Date.now(), pages, tags: [], ...(bytes ? {} : { kind: 'blank' }) };
+    }
+    lib.ui.expanded[box.id] = true;
+    await saveLib(true);
+    render();
+    toast(`رجّعت ${lost.length} محاضرة كانت ناقصة من المكتبة — تلقاها في "محاضرات مسترجعة"`, 6000);
+  } finally { recovering = false; }
+}
+
 // ---------------- boot ----------------
 (async () => {
   lib = normalize(await api.loadLibrary());
@@ -808,4 +854,5 @@ api.onPulled(async list => {
   render();
   if (!account && !localStorage.getItem('daftari.offline')) showLogin(st);
   if (!(await api.loadLibrary())) saveLib(true);
+  if (!account) setTimeout(recoverOrphans, 2500);
 })();
