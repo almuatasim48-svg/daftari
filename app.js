@@ -10,7 +10,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.6.9';
+export const APP_VERSION = '0.7.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -163,12 +163,13 @@ function syncPill() {
     synced: ['ok', 'متزامن مع Google Drive'],
     offline: ['bad', 'بدون نت — بيتزامن لما يرجع'],
     error: ['bad', 'تعذّرت المزامنة — اضغط للمحاولة'],
-    needtoken: ['busy', 'اضغط هنا عشان تكمل المزامنة']
+    needtoken: ['busy', 'اضغط هنا عشان تكمل المزامنة'],
+    needscope: ['bad', 'المزامنة تحتاج إذن الدرايف — اضغط وسجّل من جديد']
   };
   const [cls, label] = map[syncState.state] || map.signedout;
   const b = h('button', { class: 'pill', type: 'button', title: syncState.message || '' }, h('span', { class: 'st ' + cls }), h('span', { style: { flex: 1, textAlign: 'right' } }, label));
   if (syncState.state === 'synced' && syncState.at) b.append(h('span', { style: { color: 'var(--muted)' } }, ago(syncState.at)));
-  b.onclick = async () => { if (!account) return go({ view: 'settings' }); if (syncState.state === 'signedout') return doLogin(); if (syncState.state === 'error' && syncState.message) toast('سبب المشكلة: ' + syncState.message, 9000); await api.syncNow(); };
+  b.onclick = async () => { if (!account) return go({ view: 'settings' }); if (syncState.state === 'signedout' || syncState.state === 'needscope') return doLogin(); if (syncState.state === 'error' && syncState.message) toast('سبب المشكلة: ' + syncState.message, 9000); await api.syncNow(); };
   return b;
 }
 function ago(t) { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'الحين' : m < 60 ? `قبل ${m} د` : `قبل ${Math.round(m / 60)} س`; }
@@ -764,7 +765,8 @@ document.addEventListener('keydown', e => {
 async function doLogin() {
   const r = await api.login();
   if (r.ok) { account = await api.authStatus(); account = account.signedIn ? account : null; toast('أهلاً ' + (r.name || '') + ' — المزامنة شغالة'); $('#login').classList.add('hidden'); render(); return true; }
-  if (r.error === 'not-configured') toast('تسجيل الدخول بقوقل يحتاج مفتاح البرنامج — بنضبطه سوا خطوة بخطوة', 4500);
+  if (r.error === 'scope') toast('لازم تحط صح على خيار Google Drive في صفحة قوقل عشان المزامنة تشتغل — سجّل مرة ثانية وفعّله', 8000);
+  else if (r.error === 'not-configured') toast('تسجيل الدخول بقوقل يحتاج مفتاح البرنامج — بنضبطه سوا خطوة بخطوة', 4500);
   else if (r.error !== 'cancelled') toast('ما تم تسجيل الدخول: ' + r.error, 4000);
   return false;
 }

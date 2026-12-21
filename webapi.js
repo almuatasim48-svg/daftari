@@ -4,6 +4,7 @@ const SCOPES = 'openid email profile https://www.googleapis.com/auth/drive.file'
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_NAME = 'دفتري';
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
 // ---------------- IndexedDB key/value files ----------------
 let dbp = null;
@@ -96,6 +97,9 @@ function loadGis() {
   });
 }
 let pendingTok = null;
+// Google lets people untick the Drive box on the consent screen: then every Drive call fails with 403 insufficient scopes
+let needScope = localStorage.getItem('daftari.needscope') === '1';
+const setNeedScope = v => { needScope = v; try { v ? localStorage.setItem('daftari.needscope', '1') : localStorage.removeItem('daftari.needscope'); } catch { } };
 try { const t = JSON.parse(localStorage.getItem('daftari.tok') || 'null'); if (t && t.exp > Date.now()) { token = t.token; tokenExp = t.exp; } } catch { }
 if (profile) loadGis().catch(() => { });
 function requestToken(interactive) {
@@ -106,6 +110,9 @@ function requestToken(interactive) {
       hint: profile?.email || undefined,
       callback: r => {
         if (r && r.access_token) {
+          const granted = google.accounts.oauth2.hasGrantedAllScopes ? google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_SCOPE) : String(r.scope || '').split(' ').includes(DRIVE_SCOPE);
+          if (!granted) { token = null; localStorage.removeItem('daftari.tok'); setNeedScope(true); return res({ ok: false, error: 'scope' }); }
+          setNeedScope(false);
           token = r.access_token; tokenExp = Date.now() + (Number(r.expires_in || 3600) - 120) * 1000;
           try { localStorage.setItem('daftari.tok', JSON.stringify({ token, exp: tokenExp })); } catch { }
           res({ ok: true });
@@ -114,7 +121,7 @@ function requestToken(interactive) {
       error_callback: e => res({ ok: false, error: e?.type || 'cancelled' })
     });
     // called synchronously inside the click so the browser allows Google's window
-    tokenClient.requestAccessToken({ prompt: interactive ? 'consent' : '' });
+    tokenClient.requestAccessToken({ prompt: interactive || needScope ? 'consent' : '' });
   });
   pendingTok = (window.google?.accounts?.oauth2 ? go() : loadGis().then(go)).finally(() => { setTimeout(() => pendingTok = null, 0); });
   return pendingTok;
@@ -128,7 +135,7 @@ async function accessToken() {
 // Google tokens last one hour. Renew them on the user's next click or key press, without asking.
 let lastTry = 0;
 function renewOnGesture() {
-  if (!profile || pendingTok || !tokenSoon()) return;
+  if (!profile || pendingTok || needScope || !tokenSoon()) return;
   if (Date.now() - lastTry < 20000) return;
   lastTry = Date.now();
   requestToken(false).then(r => { if (r.ok) { if (!active) startSync(); else runNow(); } });
@@ -139,7 +146,7 @@ document.addEventListener('keydown', renewOnGesture, true);
 async function login() {
   try {
     const r = await requestToken(true);
-    if (!r.ok) return { ok: false, error: r.error === 'popup_closed' || r.error === 'cancelled' ? 'cancelled' : r.error };
+    if (!r.ok) { if (r.error === 'scope' && profile) emit('status', { state: 'needscope' }); return { ok: false, error: r.error === 'popup_closed' || r.error === 'cancelled' ? 'cancelled' : r.error }; }
     const pr = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: 'Bearer ' + token } });
     profile = await pr.json();
     localStorage.setItem('daftari.profile', JSON.stringify({ email: profile.email, name: profile.name, picture: profile.picture }));
@@ -150,7 +157,7 @@ async function login() {
 async function logout() {
   stopSync();
   try { if (token) google.accounts.oauth2.revoke(token, () => { }); } catch { }
-  token = null; profile = null; localStorage.removeItem('daftari.profile'); localStorage.removeItem('daftari.tok');
+  token = null; profile = null; setNeedScope(false); localStorage.removeItem('daftari.profile'); localStorage.removeItem('daftari.tok');
 }
 
 // ---------------- Drive sync ----------------
@@ -172,6 +179,13 @@ async function gapi(url, init = {}) {
   const t = await accessToken();
   const r = await fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + t } });
   if (r.status === 401) { token = null; localStorage.removeItem('daftari.tok'); throw Object.assign(new Error('need-token'), { code: 'need-token' }); }
+  if (r.status === 403) {
+    const body = await r.clone().text().catch(() => '');
+    if (/insufficient(Permissions| authentication scopes)|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(body)) {
+      token = null; localStorage.removeItem('daftari.tok'); setNeedScope(true);
+      throw Object.assign(new Error('need-scope'), { code: 'need-scope' });
+    }
+  }
   return r;
 }
 async function json(r) { if (!r.ok) { const t = await r.text(); throw Object.assign(new Error('drive ' + r.status + ' ' + t.slice(0, 300)), { status: r.status }); } return r.json(); }
@@ -300,7 +314,8 @@ async function runNow() {
       return { ok: true };
     }
     catch (e) {
-      if (e.code === 'need-token') emit('status', { state: 'needtoken', pending: state.dirty.length });
+      if (e.code === 'need-scope' || (e.code === 'need-token' && needScope)) emit('status', { state: 'needscope', pending: state.dirty.length });
+      else if (e.code === 'need-token') emit('status', { state: 'needtoken', pending: state.dirty.length });
       else emit('status', { state: navigator.onLine === false || /Failed to fetch|NetworkError/i.test(String(e.message)) ? 'offline' : 'error', message: String(e.message || e).slice(0, 300) });
       return { ok: false };
     } finally { running = null; }
@@ -373,7 +388,7 @@ window.api = {
   pathForFile: f => f,
   authStatus: async () => ({ configured: true, signedIn: !!profile, email: profile?.email || null, name: profile?.name || null, picture: profile?.picture || null }),
   login, logout,
-  syncNow: async () => { if (!haveToken() && profile) { const r = await requestToken(false); if (r.ok && !active) return startSync(); } return runNow(); },
+  syncNow: async () => { if (needScope && profile) { const r = await login(); if (!r.ok && r.error !== 'scope') emit('status', { state: 'needscope' }); return r; } if (!haveToken() && profile) { const r = await requestToken(false); if (r.ok && !active) return startSync(); } return runNow(); },
   openData: null,
   version: async () => 'web',
   onSyncStatus: cb => listeners.status.push(cb),
