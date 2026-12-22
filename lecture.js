@@ -1,6 +1,7 @@
 // Lecture view: slides + free writing (pen, highlighter, text anywhere, shapes, eraser) + side notes
 import { getStroke } from './vendor/perfect-freehand.mjs';
 import { h, icon, esc, modal } from './ui.js';
+import { keyOf, keyLabel, keysFor, actionFor } from './shortcuts.js';
 
 const PALETTES = {
   pen: [['أسود', '#1B1B1B'], ['أزرق', '#2F6FED'], ['أحمر', '#E5484D'], ['أخضر', '#30A46C'], ['برتقالي', '#F08A4B'], ['بنفسجي', '#8E4EC6'], ['أبيض', '#FFFFFF']],
@@ -11,7 +12,7 @@ PALETTES.shapes = PALETTES.pen;
 const THICK = { pen: [2, 3.5, 6], highlight: [10, 16, 24], shapes: [2, 3.5, 6] };
 const SIZES = [12, 14, 16, 18, 22, 28, 36];
 const SHAPES = [['rect', 'مربع'], ['ellipse', 'دائرة'], ['star', 'نجمة'], ['triangle', 'مثلث'], ['arrow', 'سهم'], ['line', 'خط مستقيم'], ['diamond', 'معين'], ['bubble', 'فقاعة كلام']];
-const TOOLS = [['select', 'تحديد', 'select', 'V'], ['pen', 'قلم', 'pen', 'P'], ['highlight', 'تحديد ملوّن', 'hl', 'H'], ['text', 'كتابة', 'text', 'T'], ['shapes', 'أشكال', 'shapes', 'S'], ['eraser', 'ممحاة', 'eraser', 'E'], ['smart', 'تحديد ذكي', 'smart', 'A'], ['occ', 'غطِّ وتذكّر', 'occ', 'O']];
+const TOOLS = [['select', 'تحديد', 'select'], ['pen', 'قلم', 'pen'], ['highlight', 'تحديد ملوّن', 'hl'], ['text', 'كتابة', 'text'], ['shapes', 'أشكال', 'shapes'], ['eraser', 'ممحاة', 'eraser'], ['smart', 'تحديد ذكي', 'smart'], ['occ', 'غطِّ وتذكّر', 'occ']];
 const MORE = { pen: 'خيارات القلم', highlight: 'خيارات قلم التحديد', text: 'حجم الخط', shapes: 'اختيار الشكل', eraser: 'نوع الممحاة' };
 const NS = 'http://www.w3.org/2000/svg';
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -50,7 +51,7 @@ export async function openLecture(container, ctx) {
   let focusOn = false;
   const setFocusMode = on => { focusOn = on; ctx.setFocus(on); root.classList.toggle('focusm', on); focusBtn.classList.toggle('on', on); setTimeout(relayout, 30); };
   focusBtn.onclick = () => setFocusMode(!focusOn);
-  const focusExit = h('button', { class: 'focus-exit', type: 'button', title: 'اطلع من وضع التركيز (F)', 'aria-label': 'اطلع من وضع التركيز', html: '<svg class="i" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>', onclick: () => setFocusMode(false) });
+  const focusExit = h('button', { class: 'focus-exit', type: 'button', title: 'اطلع من وضع التركيز', 'aria-label': 'اطلع من وضع التركيز', html: '<svg class="i" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>', onclick: () => setFocusMode(false) });
   const moreBtn = h('button', { class: 'icon-btn', type: 'button', title: 'خيارات المحاضرة', 'aria-label': 'خيارات المحاضرة', html: '<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>' });
   moreBtn.onclick = () => { const r = moreBtn.getBoundingClientRect(); ctx.contextMenu(r.right, r.bottom + 6); };
   const title = h('div', { class: 't' });
@@ -140,11 +141,13 @@ export async function openLecture(container, ctx) {
 
   function drawToolbar() {
     toolbar.innerHTML = '';
-    for (const [id, label, ic, key] of TOOLS) {
+    const keys = keysFor(lib.settings);
+    const tip = (label, ks) => ks.length ? `${label} (${ks.map(keyLabel).join(' / ')})` : label;
+    for (const [id, label, ic] of TOOLS) {
       const wrap = h('div', { class: 'tool' + (tool === id ? ' on' : '') });
       const svgI = ic === 'smart' ? '<svg class="i" viewBox="0 0 24 24"><path d="M4 4h5M4 4v5M20 4h-5M20 4v5M4 20h5M4 20v-5M20 20h-5M20 20v-5"/><path d="M12 8l1.2 2.8L16 12l-2.8 1.2L12 16l-1.2-2.8L8 12l2.8-1.2z"/></svg>' : ic === 'occ' ? '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="6" y="9" width="7" height="3" rx="1" fill="currentColor"/><path d="M6 15h10"/></svg>' : icon(ic);
       if ((id === 'smart' || id === 'occ') && blank) continue;
-      const b = h('button', { type: 'button', title: `${label} (${key})`, 'aria-label': label, html: svgI + `<span class="lb">${label}</span>` });
+      const b = h('button', { type: 'button', title: tip(label, keys[id]), 'aria-label': label, html: svgI + `<span class="lb">${label}</span>` });
       b.onclick = () => setTool(id);
       wrap.append(b);
       if (MORE[id]) {
@@ -686,6 +689,33 @@ export async function openLecture(container, ctx) {
     el.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); el.blur(); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); setPref('text', 'bold', !editing?.item.b); } });
   }
 
+  function newText(i, p) {
+    const t = prefs.text;
+    const it = stamp({ t: 'text', id: uid(), x: p[0], y: r1(p[1] - t.size * 0.75), s: t.size, c: t.color, b: !!t.bold, it: !!t.italic, html: '' });
+    pageData(i).items.push(it);
+    const tb = h('div', { class: 'tbox', 'data-id': it.id, dir: 'auto' });
+    bindText(i, tb); boards[i].texts.append(tb); layoutTexts(i);
+    editing = null;
+    startEdit(i, it, tb);
+    editing.before = JSON.stringify(pageData(i).items.filter(x => x.id !== it.id));
+  }
+  // Shortcut: start typing right where the mouse is, without a click. Off the page it only picks the text tool.
+  let mouseAt = null;
+  root.addEventListener('pointermove', e => { mouseAt = [e.clientX, e.clientY]; }, { passive: true });
+  function writeAtMouse() {
+    setTool('text');
+    const under = mouseAt && document.elementFromPoint(...mouseAt);
+    const i = under ? boards.findIndex(b => b.el.contains(under)) : -1;
+    if (i < 0) return;
+    const tb = under.closest('.tbox');
+    const old = tb && pageData(i).items.find(x => x.id === tb.dataset.id);
+    if (old) return startEdit(i, old, tb);
+    const r = boards[i].el.getBoundingClientRect(), s = S();
+    const p = [r1((mouseAt[0] - r.left) / s), r1((mouseAt[1] - r.top) / s)];
+    lastPt = { i, p };
+    newText(i, p);
+  }
+
   // ---------- pointer interaction ----------
   function bindBoard(i) {
     const b = boards[i];
@@ -700,14 +730,7 @@ export async function openLecture(container, ctx) {
       if (tool === 'text') {
         e.preventDefault();
         if (editing) { endEdit(); }
-        const t = prefs.text;
-        const it = stamp({ t: 'text', id: uid(), x: p[0], y: r1(p[1] - t.size * 0.75), s: t.size, c: t.color, b: !!t.bold, it: !!t.italic, html: '' });
-        pageData(i).items.push(it);
-        const tb = h('div', { class: 'tbox', 'data-id': it.id, dir: 'auto' });
-        bindText(i, tb); b.texts.append(tb); layoutTexts(i);
-        editing = null;
-        startEdit(i, it, tb);
-        editing.before = JSON.stringify(pageData(i).items.filter(x => x.id !== it.id));
+        newText(i, p);
         return;
       }
       if (editing) endEdit();
@@ -1237,7 +1260,7 @@ export async function openLecture(container, ctx) {
   const onKey = e => {
     const typing = e.target.closest && (e.target.closest('.tbox[contenteditable=true]') || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT');
     const mod = e.ctrlKey || e.metaKey;
-    if (document.querySelector('.modal-bg')) return;
+    if (document.querySelector('.modal-bg, .st-bg')) return;
     if (mod && !typing && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); doUndo(); return; }
     if (mod && !typing && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); doRedo(); return; }
     if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); setZoom(zoom * 1.15); return; }
@@ -1250,10 +1273,12 @@ export async function openLecture(container, ctx) {
       pushUndo(selected.i); const i = selected.i; pageData(i).items = pageData(i).items.filter(x => x.id !== selected.id); selected = null; renderPage(i); scheduleSave(); drawStrip(); return;
     }
     if (e.key === 'Escape') { setSelected(null); return; }
-    if (e.key === 'f' || e.key === 'F' || e.key === 'ب') { e.preventDefault(); setFocusMode(!focusOn); return; }
-    const map = { v: 'select', p: 'pen', h: 'highlight', t: 'text', s: 'shapes', e: 'eraser', a: 'smart', o: 'occ' };
-    const k = e.code && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
-    if (map[k]) { e.preventDefault(); setTool(map[k]); }
+    const act = actionFor(lib.settings, keyOf(e));
+    if (!act || (blank && (act === 'smart' || act === 'occ'))) return;
+    e.preventDefault();
+    if (e.repeat && !['undo', 'redo', 'zoomin', 'zoomout'].includes(act)) return;
+    const run = { write: writeAtMouse, undo: doUndo, redo: doRedo, focus: () => setFocusMode(!focusOn), zoomin: () => setZoom(zoom * 1.15), zoomout: () => setZoom(zoom / 1.15), image: pickImage, night: () => nightBtn.click() };
+    if (run[act]) run[act](); else setTool(act);
   };
   document.addEventListener('keydown', onKey);
   const onHide = () => {

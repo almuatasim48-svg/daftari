@@ -2,6 +2,7 @@ import * as pdfjsLib from './vendor/pdf.min.mjs';
 import { h, icon, esc, menu, modal, prompt, confirmBox, toast, swatches, SUBJECT_COLORS, TAG_COLORS, contrastText } from './ui.js';
 import { openLecture } from './lecture.js';
 import { initStudy, openCards, openQuiz, testKey, loadCards, explainRegion, cardFromRegion, translateRegion, addCard, syncOcclusion, openSummary, openPapers } from './study.js';
+import { ACTIONS, keyOf, keyLabel, keysFor, assignKey, removeKey } from './shortcuts.js';
 import { initDashboard, renderDashboard, trackActive, trackReview, trackQuiz, editExam, timeLeft, upcomingExams } from './dashboard.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
@@ -10,7 +11,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.8.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -674,6 +675,7 @@ function viewSettings(v) {
   for (const [k, l, bg, fg] of [['night', 'ليلي', '#16191C', '#E8EAED'], ['paper', 'ورقي', '#F6F3EE', '#23201C'], ['indigo', 'نيلي', '#14152B', '#ECECF8']])
     themes.append(h('button', { type: 'button', class: st.theme === k ? 'on' : '', style: { background: bg, color: fg }, onclick: () => { st.theme = k; applyTheme(); saveLib(); renderView(); } }, l));
   p.append(h('section', { class: 'set-sec' }, h('div', {}, h('div', { class: 'h' }, 'الثيم'), h('div', { class: 'd' }, 'اختياري — غيّره متى ما بغيت')), themes));
+  p.append(shortcutsSection());
   const tagsBox = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', maxWidth: '520px' } });
   for (const t of Object.values(lib.tags)) tagsBox.append(h('div', { class: 'tagrow' }, h('span', { class: 'dot round', style: { background: t.color, width: '12px', height: '12px' } }), h('span', { class: 'n' }, t.name),
     h('button', { class: 'mini', type: 'button', onclick: e => tagMenu(t, e.clientX, e.clientY) }, 'تعديل')));
@@ -721,6 +723,44 @@ function viewSettings(v) {
   p.insertBefore(h('section', { class: 'set-sec' }, h('div', {}, h('div', { class: 'h' }, 'الذكاء الاصطناعي (Gemini)'), h('div', { class: 'd' }, 'يسوي البطاقات والاختبارات من سلايدات المحاضرة. المفتاح مجاني من Google AI Studio.')),
     h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', maxWidth: '640px' } }, keyInp, saveKey), keyMsg), p.children[2]);
   v.append(p);
+}
+
+function shortcutsSection() {
+  const grid = h('div', { class: 'keys' });
+  const draw = () => {
+    if (grid.children.length && !grid.isConnected) return renderView(); // a sync redrew the page while the key dialog was open
+    grid.innerHTML = '';
+    const keys = keysFor(lib.settings);
+    for (const [id, label] of ACTIONS) {
+      const row = h('div', { class: 'tagrow' }, h('span', { class: 'n' }, label));
+      for (const k of keys[id]) row.append(h('button', { class: 'keycap', type: 'button', title: 'اضغط عشان تشيله', 'aria-label': `شيل زر ${keyLabel(k)} من ${label}`, onclick: () => { removeKey(lib.settings, id, k); saveLib(); draw(); } }, h('span', { dir: 'auto' }, keyLabel(k)), h('span', { class: 'x' }, '×')));
+      row.append(h('button', { class: 'mini', type: 'button', title: 'إضافة زر', 'aria-label': 'إضافة زر لـ ' + label, html: icon('plus', 16), onclick: () => pickKey(id, label) }));
+      grid.append(row);
+    }
+  };
+  const pickKey = async (id, label) => {
+    let off = null;
+    const key = await modal((box, close) => {
+      const msg = h('div', { style: { color: 'var(--muted)' } }, 'اضغط الحين الزر اللي تبيه من الكيبورد');
+      const onKey = e => {
+        if (['Escape', 'Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+        e.preventDefault(); e.stopPropagation();
+        const k = e.ctrlKey || e.metaKey || e.altKey ? null : keyOf(e);
+        if (k) close(k); else msg.textContent = 'هذا الزر ما ينفع. جرّب حرف أو رقم أو المسافة.';
+      };
+      document.addEventListener('keydown', onKey, true);
+      off = () => document.removeEventListener('keydown', onKey, true);
+      box.append(h('h3', {}, 'زر جديد لـ: ' + label), msg, h('div', { class: 'acts' }, h('button', { class: 'btn ghost', type: 'button', onclick: () => close(null) }, 'إلغاء')));
+    });
+    off();
+    if (!key) return;
+    const prev = assignKey(lib.settings, id, key);
+    saveLib(); draw();
+    if (prev) toast(`زر ${keyLabel(key)} كان على "${ACTIONS.find(a => a[0] === prev)[1]}" وانتقل إلى "${label}"`, 4000);
+  };
+  draw();
+  return h('section', { class: 'set-sec' }, h('div', {}, h('div', { class: 'h' }, 'اختصارات الكيبورد'), h('div', { class: 'd' }, 'تشتغل وأنت فاتح محاضرة ومو قاعد تكتب. اضغط + عشان تضيف زر، واضغط على الزر نفسه عشان تشيله.')), grid,
+    h('button', { class: 'linkbtn', type: 'button', style: { alignSelf: 'flex-start' }, onclick: () => { delete lib.settings.shortcuts; saveLib(); draw(); } }, 'رجّع الاختصارات الأصلية'));
 }
 
 // ---------------- search ----------------

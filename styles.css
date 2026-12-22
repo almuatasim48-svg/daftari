@@ -279,6 +279,10 @@ mark { background: #FFE27A; color: #1B1B1B; border-radius: 3px; padding: 0 2px; 
 .themes button.on { border-color: var(--accent); }
 .tagrow { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); }
 .tagrow .n { flex: 1; font-weight: 600; }
+.keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 8px; }
+.keycap { height: 30px; min-width: 32px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border2); border-bottom-width: 3px; background: var(--bg); color: var(--text); font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.keycap .x { color: var(--muted); font-weight: 400; }
+.keycap:hover .x { color: var(--danger); }
 .acct { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--border); }
 
 /* ---------- study: cards & quiz ---------- */
