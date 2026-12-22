@@ -4,6 +4,7 @@ import { openLecture } from './lecture.js';
 import { initStudy, openCards, openQuiz, testKey, loadCards, explainRegion, cardFromRegion, translateRegion, addCard, syncOcclusion, openSummary, openPapers } from './study.js';
 import { ACTIONS, keyOf, keyLabel, keysFor, assignKey, removeKey } from './shortcuts.js';
 import { initDashboard, renderDashboard, trackActive, trackReview, trackQuiz, editExam, timeLeft, upcomingExams } from './dashboard.js';
+import { initPlanner, viewPlan, planStrip, planCount } from './planner.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 export { pdfjsLib };
@@ -11,7 +12,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.8.0';
+export const APP_VERSION = '0.9.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -32,6 +33,7 @@ let syncState = { state: 'signedout' };
 let account = null;
 initStudy({ api: window.api, get lib() { return lib; }, pdfjsLib, node: id => lib.nodes[id], openLecture: (id, page) => go({ view: 'lecture', id, page }), onReview: lid => trackReview(lid), onQuiz: (ids, pct) => trackQuiz(ids, pct) });
 initDashboard({ get lib() { return lib; }, saveLib: () => saveLib(), go: n => go(n), node: id => lib.nodes[id], rerender: () => { if (nav.view === 'home') renderView(); } });
+initPlanner({ get lib() { return lib; }, saveLib: () => saveLib(), go: n => go(n), node: id => lib.nodes[id], refreshSide: () => renderSidebar() });
 
 // ---------------- library ----------------
 function blankLib() { return { v: 1, nodes: {}, tags: {}, settings: structuredClone(DEFAULT_SETTINGS), ui: { expanded: {} } }; }
@@ -87,6 +89,9 @@ function renderSidebar() {
   const s = h('button', { class: 'search', type: 'button', html: icon('search', 16) + '<span>ابحث في كل محاضراتك…</span><span class="k ltr">Ctrl K</span>' });
   s.onclick = openSearch;
   sb.append(s);
+  const planned = planCount('tomorrow');
+  sb.append(h('button', { class: 'row plan-link' + (nav.view === 'plan' ? ' sel' : ''), type: 'button', onclick: () => go({ view: 'plan', day: 'tomorrow' }) },
+    h('span', { style: { color: 'var(--accent)', display: 'flex' }, html: icon('cal') }), h('span', { class: 'name' }, 'خطة بكرا'), planned ? h('span', { class: 'count' }, planned) : null));
 
   const tree = h('div', { class: 'tree', role: 'tree' });
   const roots = kids(null);
@@ -470,6 +475,7 @@ function renderView() {
   else if (nav.view === 'folder' && node(nav.id)) viewFolder(v, node(nav.id));
   else if (nav.view === 'tag' && lib.tags[nav.id]) viewTag(v, lib.tags[nav.id]);
   else if (nav.view === 'settings') viewSettings(v);
+  else if (nav.view === 'plan') viewPlan(v, nav.day === 'today' ? 'today' : 'tomorrow');
   else viewHome(v);
   if (anim) v.querySelector('.page')?.classList.add('anim');
 }
@@ -489,6 +495,7 @@ function viewHome(v) {
         h('button', { class: 'btn primary', type: 'button', onclick: () => newFolder(null), html: icon('folder', 16) + 'مجلد جديد' }),
         h('button', { class: 'btn', type: 'button', onclick: () => newSubject(null), html: icon('plus', 16) + 'مادة جديدة' }))));
   } else {
+    p.append(planStrip());
     const dashBox = h('div'); p.append(dashBox); renderDashboard(dashBox);
     p.append(h('div', { style: { fontWeight: 700, fontSize: '16px', marginTop: '6px' } }, 'مكتبتك'));
     p.append(h('div', { class: 'tiles' }, ...roots.map((n, i) => tile(n, i))));
@@ -855,7 +862,7 @@ api.onSyncStatus(s => { syncState = s; if (s.state === 'synced') setTimeout(reco
 api.onPulled(async list => {
   if (list.includes('library.json')) {
     const fresh = normalize(await api.loadLibrary());
-    lib.nodes = fresh.nodes; lib.tags = fresh.tags; lib.settings = fresh.settings; lib.deleted = fresh.deleted; lib.ui = fresh.ui; lib.stats = fresh.stats; lib.exams = fresh.exams; lib.planDone = fresh.planDone;
+    lib.nodes = fresh.nodes; lib.tags = fresh.tags; lib.settings = fresh.settings; lib.deleted = fresh.deleted; lib.ui = fresh.ui; lib.stats = fresh.stats; lib.exams = fresh.exams; lib.planDone = fresh.planDone; lib.dayPlans = fresh.dayPlans;
     applyTheme();
   }
   if (lectureCtl && list.includes('lectures/' + nav.id + '.json')) await lectureCtl.reloadFromDisk();
