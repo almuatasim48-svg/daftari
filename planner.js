@@ -2,7 +2,7 @@
 import { h, icon, menu, toast } from './ui.js';
 import { dayKey } from './dashboard.js';
 
-let P = null; // { lib, saveLib, go, node, rerender, refreshSide }
+let P = null; // { lib, saveLib, go, node, rerender, refreshSide, kids }
 export function initPlanner(p) { P = p; }
 
 // ---------- data: lib.dayPlans = { 'YYYY-MM-DD': [{ id, s: subjectId, l: lectureId | null, done }] } ----------
@@ -24,9 +24,9 @@ export const planCount = day => rowsOf(keyOf(OFF[day])).length;
 
 // Same order as the sidebar, with the folder each subject sits in
 function subjectList() {
-  const nodes = Object.values(P.lib.nodes), out = [];
+  const out = [];
   const walk = (pid, folder) => {
-    const kids = nodes.filter(n => (n.parentId || null) === pid && n.type !== 'lecture').sort((a, b) => a.name.localeCompare(b.name, 'ar', { numeric: true }));
+    const kids = P.kids(pid).filter(n => n.type !== 'lecture');
     for (const n of kids) if (n.type === 'subject') out.push({ n, folder });
     for (const n of kids) if (n.type === 'folder') walk(n.id, n.name);
   };

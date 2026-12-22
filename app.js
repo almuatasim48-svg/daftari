@@ -5,6 +5,7 @@ import { initStudy, openCards, openQuiz, testKey, loadCards, explainRegion, card
 import { ACTIONS, keyOf, keyLabel, keysFor, assignKey, removeKey } from './shortcuts.js';
 import { initDashboard, renderDashboard, trackActive, trackReview, trackQuiz, editExam, timeLeft, upcomingExams } from './dashboard.js';
 import { initPlanner, viewPlan, planStrip, planCount } from './planner.js';
+import { holdToMove, treeDragging } from './treedrag.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 export { pdfjsLib };
@@ -12,7 +13,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.9.0';
+export const APP_VERSION = '0.10.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -33,7 +34,7 @@ let syncState = { state: 'signedout' };
 let account = null;
 initStudy({ api: window.api, get lib() { return lib; }, pdfjsLib, node: id => lib.nodes[id], openLecture: (id, page) => go({ view: 'lecture', id, page }), onReview: lid => trackReview(lid), onQuiz: (ids, pct) => trackQuiz(ids, pct) });
 initDashboard({ get lib() { return lib; }, saveLib: () => saveLib(), go: n => go(n), node: id => lib.nodes[id], rerender: () => { if (nav.view === 'home') renderView(); } });
-initPlanner({ get lib() { return lib; }, saveLib: () => saveLib(), go: n => go(n), node: id => lib.nodes[id], refreshSide: () => renderSidebar() });
+initPlanner({ get lib() { return lib; }, saveLib: () => saveLib(), go: n => go(n), node: id => lib.nodes[id], refreshSide: () => renderSidebar(), kids: pid => kids(pid) });
 
 // ---------------- library ----------------
 function blankLib() { return { v: 1, nodes: {}, tags: {}, settings: structuredClone(DEFAULT_SETTINGS), ui: { expanded: {} } }; }
@@ -57,8 +58,9 @@ function saveLib(now = false) {
   saveT = setTimeout(go, 400);
 }
 const node = id => lib.nodes[id];
+// n.ord = the place the user dragged it to; items without one come after, folders first then by name
 const kids = (pid, type) => Object.values(lib.nodes).filter(n => (n.parentId || null) === (pid || null) && (!type || n.type === type))
-  .sort((a, b) => (a.type === b.type ? 0 : a.type === 'folder' ? -1 : 1) || a.name.localeCompare(b.name, 'ar', { numeric: true }));
+  .sort((a, b) => ((a.ord ?? 1e9) - (b.ord ?? 1e9)) || (a.type === b.type ? 0 : a.type === 'folder' ? -1 : 1) || a.name.localeCompare(b.name, 'ar', { numeric: true }));
 const lecturesOf = sid => kids(sid, 'lecture').sort((a, b) => (a.created || 0) - (b.created || 0));
 function pathOf(n) { const out = []; let c = n; while (c) { out.unshift(c); c = c.parentId ? node(c.parentId) : null; } return out; }
 function subjectOf(n) { let c = n; while (c && c.type !== 'subject') c = c.parentId ? node(c.parentId) : null; return c; }
@@ -80,7 +82,9 @@ function render() { renderSidebar(); renderView(); }
 
 // ---------------- sidebar ----------------
 function renderSidebar() {
+  if (treeDragging()) return; // redrawn when the drag ends
   const sb = $('#sidebar');
+  const scrolled = sb.querySelector('.tree')?.scrollTop || 0;
   sb.innerHTML = '';
   const plus = h('button', { class: 'icon-btn outlined', 'aria-label': 'إضافة', title: 'إضافة', html: icon('plus') });
   plus.onclick = e => { const r = plus.getBoundingClientRect(); plus.classList.add('on'); addMenu(r.right, r.bottom + 6); setTimeout(() => plus.classList.remove('on'), 50); };
@@ -124,7 +128,35 @@ function renderSidebar() {
   const meRow = h('div', { class: 'me', style: account ? {} : { cursor: 'pointer' }, title: account ? account.email : 'تسجيل الدخول بقوقل', onclick: e => { if (!account && !e.target.closest('button')) doLogin(); } }, av, h('div', { style: { flex: 1, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, account?.name || 'سجّل دخول'), set);
   foot.append(meRow);
   sb.append(foot);
+  tree.scrollTop = scrolled;
 }
+
+// ---------------- move / reorder by long-press ----------------
+const treeDrag = {
+  isFolder: id => node(id)?.type === 'folder',
+  canDrop: (id, t) => {
+    const n = node(id), other = node(t.into || t.by);
+    return !!n && !!other && !pathOf(other).some(p => p.id === id); // not onto itself or inside itself
+  },
+  onDrop: (id, t) => {
+    const n = node(id); if (!n || !treeDrag.canDrop(id, t)) return;
+    if (t.into) {
+      if (n.parentId === t.into) return;
+      n.parentId = t.into; delete n.ord;
+      lib.ui.expanded[t.into] = true;
+    } else {
+      const pid = node(t.by).parentId || null;
+      const list = kids(pid).filter(k => k.id !== id);
+      list.splice(list.findIndex(k => k.id === t.by) + (t.after ? 1 : 0), 0, n);
+      n.parentId = pid;
+      list.forEach((k, i) => { k.ord = i; });
+    }
+    saveLib(); renderSidebar();
+    if (nav.view === 'home' || nav.view === 'folder' || nav.view === 'subject' || nav.view === 'plan') renderView();
+  },
+  onEnd: () => renderSidebar()
+};
+
 
 function treeNode(n) {
   const wrap = h('div', { role: 'treeitem' });
@@ -145,6 +177,8 @@ function treeNode(n) {
   chev.onclick = e => { e.stopPropagation(); lib.ui.expanded[n.id] = !open; if (!open) justOpened = n.id; saveLib(); renderSidebar(); };
   r.onclick = () => { if (!lib.ui.expanded[n.id]) { lib.ui.expanded[n.id] = true; justOpened = n.id; saveLib(); } go({ view: n.type, id: n.id }); };
   r.oncontextmenu = e => { e.preventDefault(); (n.type === 'folder' ? folderMenu : subjectMenu)(n, e.clientX, e.clientY); };
+  wrap.dataset.node = n.id;
+  holdToMove(r, n.id, { name: n.name, lead }, { ...treeDrag, onHold: (x, y) => (n.type === 'folder' ? folderMenu : subjectMenu)(n, x, y) });
   if (n.type === 'subject') {
     r.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); r.classList.add('dropping'); } });
     r.addEventListener('dragleave', () => r.classList.remove('dropping'));
@@ -376,6 +410,7 @@ async function moveTo(n) {
     box.append(h('h3', {}, 'نقل "' + n.name + '" إلى'), sel, h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: () => close({ v: sel.value || null }) }, 'نقل'), h('button', { class: 'btn ghost', type: 'button', onclick: () => close(null) }, 'إلغاء')));
   });
   if (!r) return;
+  if (n.parentId !== r.v) delete n.ord;
   n.parentId = r.v; saveLib(); render();
 }
 async function remove(n) {
