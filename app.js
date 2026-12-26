@@ -13,7 +13,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.11.0';
+export const APP_VERSION = '0.12.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS = {
     highlight: { color: '#FFE27A', size: 14, straight: true },
     text: { color: '#7FB0FF', size: 18, bold: false, italic: false },
     shapes: { color: '#F08A4B', size: 3, fill: false, kind: 'rect' },
+    paper: { style: 'lined', color: '#FFFFFF' },
     eraser: { mode: 'whole' }
   }
 };

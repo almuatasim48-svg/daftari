@@ -9,14 +9,26 @@ const PALETTES = {
   text: [['أبيض', '#FFFFFF'], ['أزرق', '#7FB0FF'], ['أحمر', '#FF7A7F'], ['أخضر', '#6FD39B'], ['أصفر', '#FFE27A'], ['أسود', '#1B1B1B'], ['أزرق غامق', '#2F6FED'], ['أحمر غامق', '#C62828']]
 };
 PALETTES.shapes = PALETTES.pen;
+PALETTES.paper = [['أبيض', '#FFFFFF'], ['أصفر', '#FFF3B0'], ['أزرق فاتح', '#DCEBFF'], ['أخضر فاتح', '#DDF5E3'], ['وردي', '#FFE1EA'], ['أسود', '#1B1B1B']];
+const PAPERS = [['lined', 'مسطرة'], ['white', 'بيضا'], ['grid', 'مربعات']];
+const ROW = 28; // distance between the lines of a paper sticker, in page units
 const THICK = { pen: [2, 3.5, 6], highlight: [10, 16, 24], shapes: [2, 3.5, 6] };
 const SIZES = [12, 14, 16, 18, 22, 28, 36];
 const SHAPES = [['rect', 'مربع'], ['ellipse', 'دائرة'], ['star', 'نجمة'], ['triangle', 'مثلث'], ['arrow', 'سهم'], ['line', 'خط مستقيم'], ['diamond', 'معين'], ['bubble', 'فقاعة كلام']];
-const TOOLS = [['select', 'تحديد', 'select'], ['pen', 'قلم', 'pen'], ['highlight', 'تحديد ملوّن', 'hl'], ['text', 'كتابة', 'text'], ['shapes', 'أشكال', 'shapes'], ['eraser', 'ممحاة', 'eraser'], ['smart', 'تحديد ذكي', 'smart'], ['occ', 'غطِّ وتذكّر', 'occ']];
+const TOOLS = [['select', 'تحديد', 'select'], ['pen', 'قلم', 'pen'], ['highlight', 'تحديد ملوّن', 'hl'], ['text', 'كتابة', 'text'], ['shapes', 'أشكال', 'shapes'], ['paper', 'ملصق ورقة', 'paper'], ['eraser', 'ممحاة', 'eraser'], ['smart', 'تحديد ذكي', 'smart'], ['occ', 'غطِّ وتذكّر', 'occ']];
 const MORE = { pen: 'خيارات القلم', highlight: 'خيارات قلم التحديد', text: 'حجم الخط', shapes: 'اختيار الشكل', eraser: 'نوع الممحاة' };
 const NS = 'http://www.w3.org/2000/svg';
 const uid = () => Math.random().toString(36).slice(2, 10);
 const r1 = v => Math.round(v * 10) / 10;
+const lum = hex => { const [r, g, b] = [1, 3, 5].map(k => { const v = parseInt(String(hex).slice(k, k + 2), 16) / 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+const isBox = it => it.t === 'img' || it.t === 'paper';
+// Bottom to top. A paper sticker covers everything added before it; between two papers, pictures sit under the ink.
+function layers(items) {
+  const segs = [[]];
+  for (const it of items) if (it.t === 'paper') segs.push([it]); else segs[segs.length - 1].push(it);
+  return segs.map(g => [...g.filter(t => t.t === 'paper'), ...g.filter(t => t.t === 'img'), ...g.filter(t => !isBox(t))]);
+}
 
 export async function openLecture(container, ctx) {
   const { node, lib, pdfjsLib, api } = ctx;
@@ -193,6 +205,10 @@ export async function openLecture(container, ctx) {
     inp.onchange = () => setPref(kind, key, inp.checked);
     return h('label', { class: 'tog' }, inp, label);
   }
+  function paperRow() {
+    const it = selItem(), cur = it?.t === 'paper' ? it.p : prefs.paper.style;
+    return [h('span', { class: 'lbl' }, 'الورقة'), ...PAPERS.map(([k, l]) => h('button', { type: 'button', class: 'mini' + (k === cur ? ' on' : ''), onclick: () => setPref('paper', 'style', k) }, l)), sep(), h('span', { class: 'lbl' }, 'اللون'), ...colorRow('paper')];
+  }
   const sep = () => h('span', { class: 'tb-sep', style: { height: '22px', margin: 0 } });
   function drawStrip() {
     strip.innerHTML = '';
@@ -205,6 +221,10 @@ export async function openLecture(container, ctx) {
         h('button', { type: 'button', class: 'mini' + (tm ? ' on' : ''), title: 'يمشي على الكلام نفسه مثل تحديد المتصفح', onclick: () => setPref('highlight', 'mode', 'text') }, 'على النص فقط'), sep()];
       add(modeBtns, h('span', { class: 'lbl' }, 'لون التحديد'), colorRow('highlight'), tm ? [] : [sep(), thickRow('highlight'), sep(), toggle('highlight', 'straight', 'خط مستقيم تلقائي')]);
     }
+    else if (tool === 'paper') add(paperRow(), narrow ? [] : [sep(), h('span', { class: 'lbl' }, 'اسحب على المكان اللي تبي تغطيه')]);
+    else if (tool === 'select' && selItem()?.t === 'paper') add(
+      h('button', { type: 'button', class: 'mini on', style: { fontWeight: 700 }, onclick: () => { const { i } = selected, it = selItem(); setTool('text'); writeOnPaper(i, it); } }, 'اكتب فيها'), sep(), paperRow(), sep(),
+      h('button', { type: 'button', class: 'mini', html: icon('trash', 16) + 'حذف', onclick: deleteSelected }));
     else if (tool === 'text') {
       const t = prefs.text; const sel = selItem(); const it = sel && sel.t === 'text' ? sel : null;
       const size = it ? it.s : t.size;
@@ -275,13 +295,13 @@ export async function openLecture(container, ctx) {
     for (const b of boards) b.el.dataset.tool = tool;
     if (id === 'occ' || prevTool === 'occ') boards.forEach((_, k) => renderPage(k));
   }
-  function kindOf(it) { return it.t === 'pen' ? 'pen' : it.t === 'hl' ? 'highlight' : it.t === 'text' ? 'text' : it.t === 'shape' ? 'shapes' : null; }
+  function kindOf(it) { return it.t === 'pen' ? 'pen' : it.t === 'hl' ? 'highlight' : it.t === 'text' ? 'text' : it.t === 'shape' ? 'shapes' : it.t === 'paper' ? 'paper' : null; }
   function setPref(kind, key, val, live) {
     prefs[kind][key] = val;
     persist();
     // apply to selected / editing item of the same kind
     const it = selItem();
-    if (it && kindOf(it) === kind && (key === 'color' || key === 'size' || key === 'bold' || key === 'italic' || key === 'fill')) {
+    if (it && kindOf(it) === kind && (key === 'color' || key === 'size' || key === 'bold' || key === 'italic' || key === 'fill' || key === 'style')) {
       const i = selected.i;
       if (!live) pushUndo(i);
       if (key === 'color') it.c = val;
@@ -289,6 +309,7 @@ export async function openLecture(container, ctx) {
       if (key === 'bold') it.b = val;
       if (key === 'italic') it.it = val;
       if (key === 'fill') it.f = val;
+      if (key === 'style') it.p = val;
       renderPage(i); scheduleSave();
       if (editing) { const el = boards[i].texts.querySelector(`[data-id="${it.id}"]`); if (el) { editing.el = el; startEdit(i, it, el, true); } }
     }
@@ -493,7 +514,7 @@ export async function openLecture(container, ctx) {
   function clearHits() { root.querySelectorAll('.hitmark').forEach(e => e.remove()); }
   async function pageSearchItems(i) {
     const pd = data.pages[i] || {};
-    const typed = (pd.items || []).filter(t => t.t === 'text').map(t => ({ x: t.x, y: t.y, w: maxW(i, t), h: t.s * 1.4, str: t.html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' '), board: true }));
+    const typed = (pd.items || []).filter(t => t.t === 'text').map(t => ({ x: t.x, y: t.y, w: maxW(i, t), h: t.pid && textEl(i, t) ? textEl(i, t).offsetHeight / S() : t.s * 1.4, str: t.html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' '), board: true }));
     const pdf = blank || !doc ? [] : await pageTextItems(i);
     return { items: [...pdf, ...typed], note: pd.note || '' };
   }
@@ -587,11 +608,23 @@ export async function openLecture(container, ctx) {
     }
     return g;
   }
+  function paperEl(it) {
+    const g = document.createElementNS(NS, 'g');
+    const mk = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); g.append(e); };
+    const dark = lum(it.c) < .2, x1 = r1(it.x + it.gw), y1 = r1(it.y + it.gh);
+    mk('rect', { x: it.x, y: it.y, width: it.gw, height: it.gh, rx: 3, fill: it.c, stroke: dark ? '#4A525B' : '#B9C0C8', 'stroke-width': 1 });
+    let d = '';
+    if (it.p !== 'white') for (let y = it.y + ROW; y < y1 - 3; y += ROW) d += `M${it.x} ${r1(y)}H${x1}`;
+    if (it.p === 'grid') for (let x = it.x + ROW; x < x1 - 3; x += ROW) d += `M${r1(x)} ${it.y}V${y1}`;
+    if (d) mk('path', { d, fill: 'none', stroke: dark ? '#FFFFFF' : '#3E6FA8', 'stroke-opacity': dark ? .2 : .28, 'stroke-width': 1 });
+    return g;
+  }
   function itemEl(it) {
     let e;
     if (it.t === 'pen') { e = document.createElementNS(NS, 'path'); e.setAttribute('d', strokePath(it.pts, it.w, it.sm !== false)); e.setAttribute('fill', it.c); }
     else if (it.t === 'hl') { e = document.createElementNS(NS, 'path'); e.setAttribute('d', polyline(it.pts)); e.setAttribute('fill', 'none'); e.setAttribute('stroke', it.c); e.setAttribute('stroke-width', it.w); e.setAttribute('stroke-linecap', it.pts.length === 2 ? 'butt' : 'round'); e.setAttribute('stroke-linejoin', 'round'); e.setAttribute('stroke-opacity', '0.5'); e.setAttribute('class', 'hl'); }
     else if (it.t === 'shape') e = shapeEl(it);
+    else if (it.t === 'paper') e = paperEl(it);
     else if (it.t === 'img') {
       e = document.createElementNS(NS, 'image');
       e.setAttribute('x', it.x); e.setAttribute('y', it.y); e.setAttribute('width', it.gw); e.setAttribute('height', it.gh); e.setAttribute('preserveAspectRatio', 'none');
@@ -603,7 +636,7 @@ export async function openLecture(container, ctx) {
   }
   function bbox(it) {
     if (it.t === 'pen' || it.t === 'hl') { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of it.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } const p = it.w / 2 + 2; return { x: x0 - p, y: y0 - p, w: x1 - x0 + 2 * p, h: y1 - y0 + 2 * p }; }
-    if (it.t === 'img') return { x: it.x - 2, y: it.y - 2, w: it.gw + 4, h: it.gh + 4 };
+    if (isBox(it)) return { x: it.x - 2, y: it.y - 2, w: it.gw + 4, h: it.gh + 4 };
     if (it.t === 'shape') { const b = normG(it); const p = it.w + 2; return { x: b.x - p, y: b.y - p, w: b.w + 2 * p, h: b.h + 2 * p }; }
     return null;
   }
@@ -611,8 +644,7 @@ export async function openLecture(container, ctx) {
     const b = boards[i]; const pd = pageData(i);
     const svg = b.svg;
     while (svg.firstChild) svg.firstChild.remove();
-    for (const it of pd.items) if (it.t === 'img') { const e = itemEl(it); if (e) svg.append(e); }
-    for (const it of pd.items) if (it.t !== 'text' && it.t !== 'img') { const e = itemEl(it); if (e) svg.append(e); }
+    for (const it of layers(pd.items).flat()) if (it.t !== 'text') { const e = itemEl(it); if (e) svg.append(e); }
     if (tool === 'occ' && pd.occ?.length) {
       const g0 = geo(i);
       pd.occ.forEach((bx, k) => {
@@ -623,7 +655,7 @@ export async function openLecture(container, ctx) {
     if (selected && selected.i === i) {
       const it = pd.items.find(x => x.id === selected.id);
       const bb = it && bbox(it);
-      if (it && it.t === 'img') for (const [k, hx, hy] of imgHandles(it)) {
+      if (it && isBox(it)) for (const [k, hx, hy] of imgHandles(it)) {
         const corner = k.length === 2, z = Math.max(.5, S());
         const hd = document.createElementNS(NS, corner ? 'circle' : 'rect');
         hd.setAttribute('class', 'imghandle ' + k);
@@ -649,12 +681,115 @@ export async function openLecture(container, ctx) {
     layoutTexts(i);
   }
   // text that starts in the free margin wraps before the slide; text on the slide wraps at its edge
-  function maxW(i, it) { const g = geo(i); return it.x < g.G - 20 ? Math.max(120, g.G - it.x - 10) : Math.max(120, g.G + g.W - it.x - 6); }
+  function maxW(i, it) { const pp = paperOf(i, it); if (pp) return pp.gw; const g = geo(i); return it.x < g.G - 20 ? Math.max(120, g.G - it.x - 10) : Math.max(120, g.G + g.W - it.x - 6); }
+  // ---------- paper stickers ----------
+  // Typing on a paper is one text item tied to it by pid: it fills the paper's width, sits on its lines and moves with it
+  const paperOf = (i, it) => it.pid ? pageData(i).items.find(x => x.id === it.pid) || null : null;
+  const paperText = (i, pp) => pageData(i).items.find(x => x.pid === pp.id) || null;
+  const lineH = it => Math.ceil(it.s * 1.15 / ROW) * ROW;
+  const textEl = (i, it) => boards[i].texts.querySelector(`[data-id="${it.id}"]`);
+  const inBox = (p, b) => p[0] >= b.x && p[0] <= b.x + b.gw && p[1] >= b.y && p[1] <= b.y + b.gh;
+  const paperAt = (i, p) => pageData(i).items.filter(x => x.t === 'paper' && inBox(p, x)).pop() || null;
+  const papersOver = (i, it) => { const its = pageData(i).items; return its.slice(its.indexOf(it) + 1).filter(x => x.t === 'paper'); };
+  // the item itself, plus what was put on it when it is a paper
+  function withContents(i, it) {
+    if (it.t !== 'paper') return [it];
+    const its = pageData(i).items, at = its.indexOf(it);
+    return its.filter((x, k) => {
+      if (x === it || x.pid === it.id) return true;
+      if (k < at || x.pid) return x.pid && its.some((pp, n) => n > at && pp.id === x.pid && inBox([pp.x + pp.gw / 2, pp.y + pp.gh / 2], it));
+      const bb = bbox(x), el = !bb && textEl(i, x), s = S();
+      return inBox(bb ? [bb.x + bb.w / 2, bb.y + bb.h / 2] : [x.x + (el ? el.offsetWidth / s / 2 : 4), x.y + (el ? el.offsetHeight / s / 2 : 4)], it);
+    });
+  }
+  function deleteSelected() {
+    const it = selItem(); if (!it) return;
+    const i = selected.i, gone = withContents(i, it);
+    pushUndo(i);
+    pageData(i).items = pageData(i).items.filter(x => !gone.includes(x));
+    selected = null; renderPage(i); scheduleSave(); drawStrip();
+  }
+  // makes the paper taller when what's typed on it needs more lines
+  function fitPaper(i, pp) {
+    const t = paperText(i, pp), el = t && textEl(i, t); if (!el) return;
+    const need = el.offsetHeight / S() - 3;
+    if (need > pp.gh) { pp.gh = Math.ceil(need / ROW) * ROW; renderPage(i); }
+  }
+  function drawPaper(i, e, p0) {
+    e.preventDefault();
+    const it = stamp({ t: 'paper', id: uid(), p: prefs.paper.style, c: prefs.paper.color, x: p0[0], y: p0[1], gw: 0, gh: 0 });
+    let live = null;
+    capture(e, ev => {
+      const q = boardPt(i, ev);
+      Object.assign(it, { x: Math.min(p0[0], q[0]), y: Math.min(p0[1], q[1]), gw: r1(Math.abs(q[0] - p0[0])), gh: r1(Math.abs(q[1] - p0[1])) });
+      if (live) live.remove(); live = paperEl(it); boards[i].svg.append(live);
+    }, () => {
+      if (live) live.remove();
+      if (it.gw < 12 && it.gh < 12) { it.gw = 280; it.gh = ROW * 6; } // just a click
+      it.gw = Math.max(40, it.gw); it.gh = Math.max(ROW, it.gh);
+      pushUndo(i);
+      pageData(i).items.push(it);
+      setTool('select'); setSelected({ i, id: it.id });
+      renderPage(i); scheduleSave();
+    });
+  }
+  // p is where the person clicked; without it, writing continues at the end
+  function writeOnPaper(i, pp, p) {
+    if (editing) endEdit();
+    const before = JSON.stringify(pageData(i).items);
+    let t = paperText(i, pp);
+    const fresh = !t;
+    if (fresh) {
+      const pr = prefs.text;
+      const c = contrast(pr.color, pp.c) >= 3 ? pr.color : lum(pp.c) > .2 ? '#1B1B1B' : '#FFFFFF';
+      t = stamp({ t: 'text', id: uid(), pid: pp.id, x: pp.x, y: pp.y, s: pr.size, c, b: !!pr.bold, it: !!pr.italic, html: '' });
+      pageData(i).items.push(t);
+    }
+    renderPage(i);
+    const el = textEl(i, t);
+    startEdit(i, t, el);
+    editing.before = before;
+    const lh = lineH(t), used = fresh ? 0 : Math.round(el.offsetHeight / S() / lh);
+    const row = p ? Math.max(0, Math.min(Math.floor((p[1] - pp.y) / lh), Math.floor(pp.gh / lh) - 1)) : fresh ? 0 : -1;
+    const r = document.createRange();
+    if (row >= used) {
+      for (let k = used; k <= row; k++) el.append(h('div', {}, document.createElement('br')));
+      r.setStart(el.lastChild, 0);
+    } else if (p) {
+      const br = boards[i].el.getBoundingClientRect(), s = S();
+      const at = document.caretRangeFromPoint?.(br.left + p[0] * s, br.top + p[1] * s);
+      if (!at || !el.contains(at.startContainer)) return;
+      r.setStart(at.startContainer, at.startOffset);
+    } else return;
+    r.collapse(true);
+    const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r);
+  }
+  // Typed text is drawn above the ink, so the part of an older text that lies under a paper is cut out here
+  function clipUnder(i, it, el) {
+    const over = papersOver(i, it);
+    if (!over.length) { el.style.clipPath = ''; return; }
+    const s = S(), w = el.offsetWidth, hh = el.offsetHeight;
+    let parts = [[0, 0, w, hh]];
+    for (const pp of over) {
+      const [a, b, c, d] = [(pp.x - it.x) * s, (pp.y - it.y) * s, (pp.x + pp.gw - it.x) * s, (pp.y + pp.gh - it.y) * s];
+      parts = parts.flatMap(([x0, y0, x1, y1]) => {
+        if (a >= x1 || c <= x0 || b >= y1 || d <= y0) return [[x0, y0, x1, y1]];
+        const m0 = Math.max(y0, b), m1 = Math.min(y1, d);
+        return [[x0, y0, x1, m0], [x0, m1, x1, y1], [x0, m0, a, m1], [c, m0, x1, m1]].filter(([p, q, u, v]) => u - p > .5 && v - q > .5);
+      });
+    }
+    el.style.clipPath = parts.length ? `path("${parts.map(([x0, y0, x1, y1]) => `M${r1(x0)} ${r1(y0)}H${r1(x1)}V${r1(y1)}H${r1(x0)}Z`).join('')}")` : 'inset(100%)';
+  }
   function layoutTexts(i) {
     const b = boards[i]; const s = S(); const pd = pageData(i);
     for (const el of b.texts.children) {
       const it = pd.items.find(x => x.id === el.dataset.id); if (!it) continue;
       Object.assign(el.style, { left: it.x * s + 'px', top: it.y * s + 'px', fontSize: it.s * s + 'px', color: it.c, fontWeight: it.b ? '700' : '400', fontStyle: it.it ? 'italic' : 'normal', maxWidth: maxW(i, it) * s + 'px' });
+      const pp = paperOf(i, it);
+      el.classList.toggle('onpaper', !!pp);
+      // nudged down inside each row so the letters rest near the line
+      Object.assign(el.style, pp ? { width: pp.gw * s + 'px', lineHeight: lineH(it) * s + 'px', paddingTop: (lineH(it) - it.s * 1.2) / 2 * s + 'px' } : { width: '', lineHeight: '', paddingTop: '' });
+      if (!(editing && editing.el === el)) clipUnder(i, it, el);
     }
   }
   const selItem = () => { if (!selected) return null; return pageData(selected.i).items.find(x => x.id === selected.id) || null; };
@@ -712,6 +847,7 @@ export async function openLecture(container, ctx) {
     item.html = cleanHtml(el.innerHTML);
     el.contentEditable = 'false'; el.classList.remove('editing');
     const pd = pageData(i);
+    if (item.pid) item.html = item.html.replace(/(<div>(<br>|\s)*<\/div>)+$/i, '');
     if (!el.textContent.trim()) pd.items = pd.items.filter(x => x.id !== item.id);
     if (!silent && JSON.stringify(pd.items) !== before) { undo.push({ i, items: before }); redo = []; scheduleSave(); }
     if (selected && selected.id === item.id && !pd.items.includes(item)) selected = null;
@@ -720,17 +856,21 @@ export async function openLecture(container, ctx) {
   function bindText(i, el) {
     el.addEventListener('pointerdown', e => {
       const pd = pageData(i); const it = pd.items.find(x => x.id === el.dataset.id); if (!it) return;
-      if (tool === 'text') { e.stopPropagation(); if (!(editing && editing.item.id === it.id)) { e.preventDefault(); startEdit(i, it, el); } }
-      else if (tool === 'select') { e.stopPropagation(); e.preventDefault(); if (editing) endEdit(); setSelected({ i, id: it.id }); dragMove(i, it, e); }
+      const pp = paperOf(i, it);
+      if (tool === 'text' && pp) { e.stopPropagation(); if (!(editing && editing.item.id === it.id)) { e.preventDefault(); writeOnPaper(i, pp, boardPt(i, e)); } }
+      else if (tool === 'text') { e.stopPropagation(); if (!(editing && editing.item.id === it.id)) { e.preventDefault(); startEdit(i, it, el); } }
+      else if (tool === 'select') { e.stopPropagation(); e.preventDefault(); if (editing) endEdit(); if (grabHandle(i, e)) return; const m = pp || it; setSelected({ i, id: m.id }); dragMove(i, m, e); }
     });
-    el.addEventListener('dblclick', () => { const it = pageData(i).items.find(x => x.id === el.dataset.id); if (it) { setTool('text'); const fresh = boards[i].texts.querySelector(`[data-id="${it.id}"]`); startEdit(i, it, fresh || el); } });
-    el.addEventListener('input', () => { if (editing && editing.el === el) { syncEditing(); scheduleSave(); } });
+    el.addEventListener('dblclick', () => { const it = pageData(i).items.find(x => x.id === el.dataset.id); if (it && !paperOf(i, it)) { setTool('text'); const fresh = boards[i].texts.querySelector(`[data-id="${it.id}"]`); startEdit(i, it, fresh || el); } });
+    el.addEventListener('input', () => { if (editing && editing.el === el) { syncEditing(); const pp = paperOf(i, editing.item); if (pp) fitPaper(i, pp); scheduleSave(); } });
     el.addEventListener('blur', () => { if (editing && editing.el === el) setTimeout(() => { if (editing && editing.el === el && document.activeElement !== el) endEdit(); }, 0); });
     el.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
     el.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); el.blur(); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); setPref('text', 'bold', !editing?.item.b); } });
   }
 
   function newText(i, p) {
+    const pp = paperAt(i, p);
+    if (pp) return writeOnPaper(i, pp, p);
     const t = prefs.text;
     const it = stamp({ t: 'text', id: uid(), x: p[0], y: r1(p[1] - t.size * 0.75), s: t.size, c: t.color, b: !!t.bold, it: !!t.italic, html: '' });
     pageData(i).items.push(it);
@@ -750,7 +890,7 @@ export async function openLecture(container, ctx) {
     if (i < 0) return;
     const tb = under.closest('.tbox');
     const old = tb && pageData(i).items.find(x => x.id === tb.dataset.id);
-    if (old) return startEdit(i, old, tb);
+    if (old && !old.pid) return startEdit(i, old, tb);
     const r = boards[i].el.getBoundingClientRect(), s = S();
     const p = [r1((mouseAt[0] - r.left) / s), r1((mouseAt[1] - r.top) / s)];
     lastPt = { i, p };
@@ -775,9 +915,10 @@ export async function openLecture(container, ctx) {
         return;
       }
       if (editing) endEdit();
-      if (tool === 'highlight' && prefs.highlight.mode === 'text' && !blank && !(textItems.has(i) && !textItems.get(i).length)) return drawTextHl(i, e, p);
+      if (tool === 'highlight' && prefs.highlight.mode === 'text' && !blank && !(textItems.has(i) && !textItems.get(i).length) && !paperAt(i, p)) return drawTextHl(i, e, p);
       if (tool === 'pen' || tool === 'highlight') return drawStroke(i, e, p);
       if (tool === 'shapes') return drawShape(i, e, p);
+      if (tool === 'paper') return drawPaper(i, e, p);
       if (tool === 'eraser') return erase(i, e, p);
       if (tool === 'smart') return dragRect(i, e, p, r => smartMenu(i, r));
       if (tool === 'occ') {
@@ -787,14 +928,28 @@ export async function openLecture(container, ctx) {
         return dragRect(i, e, p, r => { if (r.w < 6 || r.h < 4) return; (pd.occ ||= []).push({ id: uid(), x: r1(r.x - g0.G), y: r1(r.y - g0.M), w: r1(r.w), h: r1(r.h) }); renderPage(i); scheduleSave(); drawStrip(); });
       }
       if (tool === 'select') {
-        const si = selItem();
-        if (si && si.t === 'img' && selected.i === i) { const hk = imgHandles(si).find(([, hx, hy]) => Math.hypot(p[0] - hx, p[1] - hy) < 12 / Math.max(.5, S())); if (hk) return resizeImg(i, si, e, hk[0]); }
+        if (grabHandle(i, e)) return;
         const hit = hitTest(i, p);
         if (hit) { setSelected({ i, id: hit.id }); dragMove(i, hit, e); }
         else setSelected(null);
       }
     });
     el.addEventListener('contextmenu', e => { e.preventDefault(); });
+  }
+  // Two taps on a paper: write there. Done by hand because the page redraws between the taps and touch screens don't send dblclick here.
+  let tap = null;
+  function tapPaper(i, pp, p) {
+    const now = Date.now();
+    const twice = tap && tap.id === pp.id && now - tap.at < 450 && Math.hypot(p[0] - tap.p[0], p[1] - tap.p[1]) < 12;
+    tap = twice ? null : { id: pp.id, at: now, p };
+    if (twice) { setTool('text'); writeOnPaper(i, pp, p); }
+  }
+  function grabHandle(i, e) {
+    const si = selItem(); if (!si || !isBox(si) || selected.i !== i) return false;
+    const p = boardPt(i, e);
+    const hk = imgHandles(si).find(([, hx, hy]) => Math.hypot(p[0] - hx, p[1] - hy) < 12 / Math.max(.5, S()));
+    if (hk) resizeImg(i, si, e, hk[0]);
+    return !!hk;
   }
   function capture(e, move, up) {
     const tgt = e.currentTarget || e.target;
@@ -928,7 +1083,7 @@ export async function openLecture(container, ctx) {
   function dist2seg(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1]; const L = dx * dx + dy * dy; let t = L ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
   function hitItem(p, it, tol) {
     if (it.t === 'pen' || it.t === 'hl') { const r = it.w / 2 + tol; for (let k = 0; k < it.pts.length; k++) { const a = it.pts[k], b = it.pts[k + 1] || a; if (dist2seg(p, a, b) <= r) return true; } return false; }
-    if (it.t === 'img') return p[0] >= it.x - tol && p[0] <= it.x + it.gw + tol && p[1] >= it.y - tol && p[1] <= it.y + it.gh + tol;
+    if (isBox(it)) return p[0] >= it.x - tol && p[0] <= it.x + it.gw + tol && p[1] >= it.y - tol && p[1] <= it.y + it.gh + tol;
     if (it.t === 'shape') {
       if (it.kind === 'line' || it.kind === 'arrow') return dist2seg(p, [it.x, it.y], [it.x + it.gw, it.y + it.gh]) <= it.w / 2 + tol;
       const b = normG(it); return p[0] >= b.x - tol && p[0] <= b.x + b.w + tol && p[1] >= b.y - tol && p[1] <= b.y + b.h + tol;
@@ -941,7 +1096,11 @@ export async function openLecture(container, ctx) {
     return false;
   }
   let currentHitPage = 0;
-  function hitTest(i, p, tol = 4) { currentHitPage = i; const items = pageData(i).items; const tt = tol / Math.max(.5, S()) * 1.2; for (let k = items.length - 1; k >= 0; k--) if (items[k].t !== 'img' && hitItem(p, items[k], tt)) return items[k]; for (let k = items.length - 1; k >= 0; k--) if (items[k].t === 'img' && hitItem(p, items[k], tt)) return items[k]; return null; }
+  function hitTest(i, p, tol = 4, skip) {
+    currentHitPage = i;
+    const tt = tol / Math.max(.5, S()) * 1.2;
+    return layers(pageData(i).items).flat().reverse().find(it => !(skip && skip(it)) && hitItem(p, it, tt)) || null;
+  }
   function normG(it) { return norm({ x: it.x, y: it.y, w: it.gw, h: it.gh }); }
 
   function erase(i, e, p0) {
@@ -956,8 +1115,9 @@ export async function openLecture(container, ctx) {
       if (part) { const s = S(); Object.assign(ring.style, { left: p[0] * s + 'px', top: p[1] * s + 'px', width: R * 2 * s + 'px', height: R * 2 * s + 'px' }); }
       const pd = pageData(i);
       if (!part) {
-        const hit = hitTest(i, p, 6);
-        if (hit) { pd.items = pd.items.filter(x => x !== hit); changed = true; renderPage(i); }
+        // papers and what's typed on them stay put, so erasing a line on a paper can't take the whole sheet
+        const hit = hitTest(i, p, 6, t => paperOf(i, t));
+        if (hit && hit.t !== 'paper') { pd.items = pd.items.filter(x => x !== hit); changed = true; renderPage(i); }
         return;
       }
       let any = false;
@@ -1057,7 +1217,7 @@ export async function openLecture(container, ctx) {
       if (k.includes('e')) x1 = Math.max(q[0], x0 + MIN);
       if (k.includes('n')) y0 = Math.min(q[1], y1 - MIN);
       if (k.includes('s')) y1 = Math.max(q[1], y0 + MIN);
-      if (k.length === 2 && !ev.shiftKey) {
+      if (k.length === 2 && it.t === 'img' && !ev.shiftKey) {
         // keep aspect: follow whichever direction moved more
         let w = x1 - x0, hh = y1 - y0;
         if (w / o.w > hh / o.h) hh = w * ratio; else w = hh / ratio;
@@ -1065,25 +1225,32 @@ export async function openLecture(container, ctx) {
         if (k.includes('n')) y0 = y1 - hh; else y1 = y0 + hh;
       }
       it.x = r1(x0); it.y = r1(y0); it.gw = r1(x1 - x0); it.gh = r1(y1 - y0);
+      const t = it.t === 'paper' && paperText(i, it);
+      if (t) { t.x = it.x; t.y = it.y; }
       renderPage(i);
-    }, () => { undo.push({ i, items: before }); redo = []; scheduleSave(); });
+    }, () => { if (it.t === 'paper') fitPaper(i, it); undo.push({ i, items: before }); redo = []; scheduleSave(); });
   }
 
   function dragMove(i, it, e) {
     const start = boardPt(i, e);
     let moved = false; let before = JSON.stringify(pageData(i).items);
     let last = start;
+    const grp = withContents(i, it);
     const tgt = boards[i].el;
     try { tgt.setPointerCapture(e.pointerId); } catch { }
     const mv = ev => {
       const q = boardPt(i, ev); const dx = q[0] - last[0], dy = q[1] - last[1]; last = q;
       if (!moved && Math.hypot(q[0] - start[0], q[1] - start[1]) < 2) { last = start; return; }
+      // with papers on the page, whatever is dragged comes to the front so it doesn't slide under one
+      if (!moved && pageData(i).items.some(x => x.t === 'paper')) pageData(i).items = [...pageData(i).items.filter(x => !grp.includes(x)), ...grp];
       moved = true;
-      if (it.pts) it.pts = it.pts.map(([x, y]) => [r1(x + dx), r1(y + dy)]);
-      else { it.x = r1(it.x + dx); it.y = r1(it.y + dy); }
+      for (const m of grp) {
+        if (m.pts) m.pts = m.pts.map(([x, y]) => [r1(x + dx), r1(y + dy)]);
+        else { m.x = r1(m.x + dx); m.y = r1(m.y + dy); }
+      }
       if (it.t === 'text') layoutTexts(i); else renderPage(i);
     };
-    const up = () => { tgt.removeEventListener('pointermove', mv); tgt.removeEventListener('pointerup', up); if (moved) { undo.push({ i, items: before }); redo = []; scheduleSave(); renderPage(i); } };
+    const up = () => { tgt.removeEventListener('pointermove', mv); tgt.removeEventListener('pointerup', up); if (moved) { undo.push({ i, items: before }); redo = []; scheduleSave(); renderPage(i); } else if (it.t === 'paper') tapPaper(i, it, start); };
     tgt.addEventListener('pointermove', mv); tgt.addEventListener('pointerup', up);
   }
 
@@ -1255,32 +1422,46 @@ export async function openLecture(container, ctx) {
       await pg.render({ canvasContext: sc.getContext('2d'), viewport: vp }).promise;
       x.drawImage(sc, g.G * k, g.M * k, g.W * k, g.H * k);
     }
-    // pictures
-    for (const it of pd.items.filter(t => t.t === 'img')) {
-      const bytes = await api.loadBlob(it.r); if (!bytes) continue;
-      const bm = await createImageBitmap(new Blob([bytes])).catch(() => null);
-      if (bm) x.drawImage(bm, it.x * k, it.y * k, it.gw * k, it.gh * k);
+    // pictures, papers and ink, layer by layer
+    for (const layer of layers(pd.items)) {
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', `0 0 ${g.BW} ${g.BH}`); svg.setAttribute('width', g.BW * k); svg.setAttribute('height', g.BH * k);
+      const stampSvg = async () => {
+        if (!svg.firstChild) return;
+        const img = new Image();
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+        await img.decode().catch(() => { });
+        x.drawImage(img, 0, 0, g.BW * k, g.BH * k);
+        svg.replaceChildren();
+      };
+      for (const it of layer) {
+        if (it.t === 'text') continue;
+        if (it.t !== 'img') { const e = itemEl(it); if (e) svg.append(e); continue; }
+        await stampSvg();
+        const bytes = await api.loadBlob(it.r); if (!bytes) continue;
+        const bm = await createImageBitmap(new Blob([bytes])).catch(() => null);
+        if (bm) x.drawImage(bm, it.x * k, it.y * k, it.gw * k, it.gh * k);
+      }
+      await stampSvg();
     }
-    // ink
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', `0 0 ${g.BW} ${g.BH}`); svg.setAttribute('width', g.BW * k); svg.setAttribute('height', g.BH * k);
-    for (const it of pd.items) if (it.t !== 'text' && it.t !== 'img') { const e = itemEl(it); if (e) svg.append(e); }
-    const img = new Image();
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
-    await img.decode().catch(() => { });
-    x.drawImage(img, 0, 0, g.BW * k, g.BH * k);
     // typed text
     for (const it of pd.items.filter(t => t.t === 'text')) {
-      const txt = it.html.replace(/<div>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
-      if (!txt) continue;
+      const pp = paperOf(i, it);
+      let txt = it.html.replace(/<div><br\s*\/?><\/div>/gi, '\n').replace(/<div>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+      // on a paper the blank lines above the text count, they decide which line it sits on
+      txt = pp ? txt.replace(/^\n/, /^<div>/i.test(it.html) ? '' : '\n').trimEnd() : txt.trim();
+      if (!txt.trim()) continue;
+      x.save();
+      for (const o of papersOver(i, it)) { x.beginPath(); x.rect(0, 0, c.width, c.height); x.rect(o.x * k, o.y * k, o.gw * k, o.gh * k); x.clip('evenodd'); }
       x.font = `${it.it ? 'italic ' : ''}${it.b ? 700 : 400} ${it.s * k}px Plex, Tahoma, sans-serif`;
       x.fillStyle = it.c; x.textBaseline = 'top';
-      const maxw = maxW(i, it) * k;
+      const maxw = (maxW(i, it) - (pp ? 20 : 0)) * k;
       const lines = txt.split('\n').flatMap(l => wrap(x, l, maxw));
       const rtl = /^[^A-Za-z]*[\u0600-\u06FF]/.test(txt);
-      const width = Math.min(maxw, Math.max(...lines.map(l => x.measureText(l).width)));
+      const width = pp ? maxw : Math.min(maxw, Math.max(...lines.map(l => x.measureText(l).width)));
       x.direction = rtl ? 'rtl' : 'ltr'; x.textAlign = rtl ? 'right' : 'left';
-      lines.forEach((l, n) => x.fillText(l, (it.x + 4) * k + (rtl ? width : 0), (it.y + 2) * k + n * it.s * 1.45 * k));
+      lines.forEach((l, n) => x.fillText(l, (it.x + (pp ? 10 : 4)) * k + (rtl ? width : 0), (it.y + (pp ? lineH(it) - it.s * 1.2 : 2)) * k + n * (pp ? lineH(it) : it.s * 1.45) * k));
+      x.restore();
     }
     // notes below
     if (noteLines.length) {
@@ -1311,7 +1492,7 @@ export async function openLecture(container, ctx) {
     if (typing || mod || e.altKey) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
       e.preventDefault();
-      pushUndo(selected.i); const i = selected.i; pageData(i).items = pageData(i).items.filter(x => x.id !== selected.id); selected = null; renderPage(i); scheduleSave(); drawStrip(); return;
+      deleteSelected(); return;
     }
     if (e.key === 'Escape') { setSelected(null); return; }
     const act = actionFor(lib.settings, keyOf(e));

@@ -10,6 +10,7 @@ export const ACTIONS = [
   ['select', 'تحديد', ['Digit6', 'KeyV']],
   ['smart', 'تحديد ذكي', ['Digit7', 'KeyA']],
   ['occ', 'غطِّ وتذكّر', ['Digit8', 'KeyO']],
+  ['paper', 'ملصق ورقة', ['Digit9', 'KeyN']],
   ['undo', 'تراجع', []],
   ['redo', 'إعادة', []],
   ['focus', 'وضع التركيز', ['KeyF']],
