@@ -430,6 +430,46 @@ export async function openLecture(container, ctx) {
     relayout();
     pagesEl.scrollTop = top * ratio;
   }
+  // ---------- reading position ----------
+  // {p: page, o: how far into it (0-1, so it survives zoom and screen size), at}. This device keeps its own copy; the one on the lecture node syncs.
+  let posReady = false, posT = null, lastPos = null;
+  const readPosMap = () => { try { return JSON.parse(localStorage.getItem('daftari.pos') || '{}') || {}; } catch { return {}; } };
+  function savePos() {
+    clearTimeout(posT); posT = null;
+    if (!posReady || closed || !pagesEl.isConnected || !pagesEl.clientHeight) return;
+    const top = pagesEl.getBoundingClientRect().top;
+    const p = boards.findIndex(b => b.row.getBoundingClientRect().bottom > top + 1);
+    if (p < 0) return;
+    const r = boards[p].row.getBoundingClientRect();
+    const o = Math.round((top - r.top) / r.height * 1e4) / 1e4;
+    if (lastPos && lastPos.p === p && lastPos.o === o) return;
+    lastPos = { p, o, at: Date.now() };
+    try { localStorage.setItem('daftari.pos', JSON.stringify({ ...readPosMap(), [node.id]: lastPos })); } catch { }
+  }
+  function goToPos({ p, o }) {
+    const r = boards[p].row.getBoundingClientRect();
+    pagesEl.scrollTop += r.top - pagesEl.getBoundingClientRect().top + o * r.height;
+  }
+  function restorePos() {
+    const here = readPosMap()[node.id], synced = node.pos;
+    const pos = (synced?.at || 0) > (here?.at || 0) ? synced : here;
+    const jump = ctx.startPage != null && boards[ctx.startPage] ? { p: ctx.startPage, o: 0 } : null;
+    const to = jump || (pos && boards[pos.p] ? pos : null);
+    if (!to) { posReady = true; return; }
+    if (!jump) lastPos = to;
+    goToPos(to);
+    // the first resize pass can change the page sizes, so settle once more unless the user already moved
+    let moved = false;
+    const onMove = () => { moved = true; };
+    const evs = ['wheel', 'pointerdown', 'keydown'];
+    evs.forEach(e => root.addEventListener(e, onMove, { passive: true }));
+    setTimeout(() => {
+      evs.forEach(e => root.removeEventListener(e, onMove));
+      if (closed || !pagesEl.isConnected) return;
+      if (!moved) goToPos(to);
+      posReady = true; savePos();
+    }, 60);
+  }
   // ---------- page indicator ----------
   const pageInd = h('div', { class: 'page-ind', 'aria-live': 'polite' });
   root.append(pageInd);
@@ -441,6 +481,7 @@ export async function openLecture(container, ctx) {
   let indT = null;
   pagesEl.addEventListener('scroll', () => {
     if (!boards.length) return;
+    posT ||= setTimeout(savePos, 250);
     pageInd.innerHTML = `<span class="ltr">${visiblePage() + 1} / ${boards.length}</span>`;
     pageInd.classList.add('show');
     clearTimeout(indT); indT = setTimeout(() => pageInd.classList.remove('show'), 1400);
@@ -1282,6 +1323,7 @@ export async function openLecture(container, ctx) {
   };
   document.addEventListener('keydown', onKey);
   const onHide = () => {
+    savePos();
     if (editing) syncEditing();
     if (saveT || saving) {
       try { localStorage.setItem(BK, JSON.stringify({ at: Date.now(), data })); } catch { }
@@ -1295,11 +1337,13 @@ export async function openLecture(container, ctx) {
   drawToolbar(); drawStrip();
   relayout();
   for (let i = 0; i < sizes.length; i++) renderPage(i);
-  if (ctx.startPage != null && boards[ctx.startPage]) setTimeout(() => boards[ctx.startPage].row.scrollIntoView({ block: 'start' }), 60);
+  restorePos();
 
   return {
     async close() {
       if (closed) return;
+      savePos();
+      if (lastPos) ctx.savePos(lastPos);
       if (editing) endEdit();
       if (saveT) await flush();
       closed = true;

@@ -13,7 +13,7 @@ export { pdfjsLib };
 const api = window.api;
 const $ = s => document.querySelector(s);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-export const APP_VERSION = '0.10.0';
+export const APP_VERSION = '0.11.0';
 const PHASE2 = 'بطاقات المراجعة والاختبارات جاية في المرحلة الثانية من البرنامج';
 
 const DEFAULT_SETTINGS = {
@@ -678,10 +678,13 @@ async function viewLecture(v) {
   const n = node(nav.id);
   n.opened = Date.now(); saveLib();
   const s = subjectOf(n);
+  const startPage = nav.page; delete nav.page; // a jump counts once; re-renders go back to where the user was reading
   lectureCtl = await openLecture(v, {
-    node: n, subject: s, lib, pdfjsLib, api, startPage: nav.page,
+    node: n, subject: s, lib, pdfjsLib, api, startPage,
     tags: (n.tags || []).map(id => lib.tags[id]).filter(Boolean),
     saveSettings: () => saveLib(),
+    // looked up again because a sync replaces the node objects while the lecture is open
+    savePos: pos => { const c = node(n.id); if (c && c.pos?.at !== pos.at) { c.pos = pos; saveLib(); } },
     back: () => go(s ? { view: 'subject', id: s.id } : { view: 'home' }),
     setFocus: on => $('#app').classList.toggle('focus', on),
     openCards: () => openCards([n.id], n.name),
